@@ -1,5 +1,6 @@
 import { Request, Response } from 'express';
 import { getModel } from '../models/DbModel';
+import { ForeignKeyLookup } from '../models/SqlServerModel';
 
 export class DatabaseController {
   static async connect(req: Request, res: Response): Promise<void> {
@@ -85,6 +86,48 @@ export class DatabaseController {
     try {
       const keys = await getModel(connectionString).listPrimaryKeys(connectionString, database);
       res.json({ ok: true, keys });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: (err as Error).message });
+    }
+  }
+
+  static async foreignKeyReferences(req: Request, res: Response): Promise<void> {
+    const { connectionString, database, schema, table } = req.body;
+    try {
+      const references = await getModel(connectionString).getForeignKeyReferences(connectionString, database, schema, table);
+      res.json({ ok: true, references });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: (err as Error).message });
+    }
+  }
+
+  static async foreignKeyLookup(req: Request, res: Response): Promise<void> {
+    const { connectionString, database, schema, table, matches, includeRow } = req.body;
+    try {
+      if (typeof schema !== 'string' || typeof table !== 'string' || !Array.isArray(matches) ||
+          (includeRow !== true && includeRow !== false) || (includeRow && matches.length !== 1)) {
+        throw new Error('Invalid foreign-key lookup.');
+      }
+      const model = getModel(connectionString);
+      const references = await model.getForeignKeyReferences(connectionString, database, schema, table);
+      const lookups: ForeignKeyLookup[] = matches.map(match => {
+        if (!match || typeof match.id !== 'string' || !Array.isArray(match.values)) {
+          throw new Error('Invalid foreign-key lookup.');
+        }
+        const reference = references.find(item => item.id === match.id);
+        if (!reference || match.values.length !== reference.columns.length || !reference.columns.length ||
+            !match.values.every((value: unknown) =>
+              ['string', 'number', 'boolean'].includes(typeof value) &&
+              (typeof value !== 'number' || Number.isFinite(value)))) {
+          throw new Error('Invalid foreign-key lookup.');
+        }
+        return { reference, values: match.values };
+      });
+      const rows = await model.queryForeignKeyRows(connectionString, database, lookups, includeRow);
+      const found = lookups.flatMap((lookup, index) => rows[index] ? [{
+        ...lookup.reference, kind: 'foreign', values: lookup.values,
+      }] : []);
+      res.json({ ok: true, matches: found, ...(includeRow ? { row: rows[0] } : {}) });
     } catch (err) {
       res.status(400).json({ ok: false, error: (err as Error).message });
     }
