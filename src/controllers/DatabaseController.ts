@@ -80,6 +80,60 @@ export class DatabaseController {
     }
   }
 
+  static async primaryKeys(req: Request, res: Response): Promise<void> {
+    const { connectionString, database } = req.body;
+    try {
+      const keys = await getModel(connectionString).listPrimaryKeys(connectionString, database);
+      res.json({ ok: true, keys });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: (err as Error).message });
+    }
+  }
+
+  static async matchingPrimaryKeys(req: Request, res: Response): Promise<void> {
+    const { connectionString, database, matches, value } = req.body;
+    try {
+      if (!Array.isArray(matches) || !['string', 'number', 'boolean'].includes(typeof value) ||
+          (typeof value === 'number' && !Number.isFinite(value))) {
+        throw new Error('Invalid primary-key lookup.');
+      }
+      const requested = new Set<string>();
+      for (const match of matches) {
+        if (!match || typeof match.schemaName !== 'string' || typeof match.tableName !== 'string' ||
+            typeof match.columnName !== 'string') throw new Error('Invalid primary-key lookup.');
+        requested.add(JSON.stringify([match.schemaName, match.tableName, match.columnName]));
+      }
+      const model = getModel(connectionString);
+      const keys = (await model.listPrimaryKeys(connectionString, database)).filter(key =>
+        key.keyCount === 1 && requested.has(JSON.stringify([key.schemaName, key.tableName, key.columnName])));
+      if (keys.length !== requested.size) throw new Error('A selected column is not a single-column primary key.');
+      const found = await model.findPrimaryKeyMatches(connectionString, database, keys, value);
+      res.json({ ok: true, matches: found });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: (err as Error).message });
+    }
+  }
+
+  static async primaryKeyRow(req: Request, res: Response): Promise<void> {
+    const { connectionString, database, schema, table, column, value } = req.body;
+    try {
+      if (typeof schema !== 'string' || typeof table !== 'string' || typeof column !== 'string' ||
+          !['string', 'number', 'boolean'].includes(typeof value) ||
+          (typeof value === 'number' && !Number.isFinite(value))) {
+        throw new Error('Invalid primary-key lookup.');
+      }
+      const model = getModel(connectionString);
+      const keys = await model.listPrimaryKeys(connectionString, database);
+      const valid = keys.some(key => key.schemaName === schema && key.tableName === table &&
+        key.columnName === column && key.keyCount === 1);
+      if (!valid) throw new Error('The selected column is not a single-column primary key.');
+      const row = await model.getRowByPrimaryKey(connectionString, database, schema, table, column, value);
+      res.json({ ok: true, row });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: (err as Error).message });
+    }
+  }
+
   static async data(req: Request, res: Response): Promise<void> {
     const { connectionString, database, schema, table, page, pageSize, search, fuzzy, caseSensitive, columnFilters, sortColumn, sortDir } = req.body;
     try {
