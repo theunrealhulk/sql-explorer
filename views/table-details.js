@@ -10,6 +10,9 @@ class TableDetails extends HTMLElement {
     this.page = 1;
     this.pageSize = 50;
     this.hiddenColumns = new Set();
+    this._showOnlyRequired = false;
+    this._requiredPreviousHidden = null;
+    this._syncColumnChooser = null;
     this.dataView = 'table';
     this.search = '';
     this.fuzzy = false;
@@ -33,8 +36,15 @@ class TableDetails extends HTMLElement {
     this._pendingError = '';
     this._primaryKeys = [];
     this._lookupVersion = 0;
+    this._foreignKeys = [];
+    this._foreignKeyVersion = 0;
+    this._referenceCheckVersion = 0;
+    this._referenceCheckCache = new Map();
+    this._referenceCheckQueue = [];
+    this._referenceChecksRunning = 0;
     this._structColumns = [];
     this._structureVersion = 0;
+    this._structureStatus = 'loading';
     this._uid = 'td-' + Math.random().toString(36).slice(2);
   }
 
@@ -70,7 +80,7 @@ class TableDetails extends HTMLElement {
     this.loadTableState();
     this.buildDataPanel();
     const allowed = this.allowedTabs;
-    if (allowed.includes('Data')) { this.loadPrimaryKeys(); this.loadData(); }
+    if (allowed.includes('Data')) { this.loadPrimaryKeys(); this.loadForeignKeys(); this.loadData(); }
     if (allowed.includes('Data') || allowed.includes('Structure')) this.loadStructure();
     if (allowed.includes('Relations')) this.loadRelations();
   }
@@ -78,6 +88,8 @@ class TableDetails extends HTMLElement {
   disconnectedCallback() {
     if (this._onDocClick) document.removeEventListener('click', this._onDocClick);
     this._lookupVersion++;
+    this._foreignKeyVersion++;
+    this.resetReferenceChecks();
     this._structureVersion++;
     if (this._relKeyHandler) {
       window.removeEventListener('keydown', this._relKeyHandler);
@@ -109,8 +121,13 @@ class TableDetails extends HTMLElement {
     this._editMeta = null;
     this._primaryKeys = [];
     this._lookupVersion++;
+    this._foreignKeys = [];
+    this._foreignKeyVersion++;
+    this.resetReferenceChecks();
     this._structColumns = [];
     this._structureVersion++;
+    this._structureStatus = 'loading';
+    this._syncColumnChooser = null;
     this._pendingRows = [];
     this._pendingError = '';
     if (this._sqlCtrl) { this._sqlCtrl.destroy(); this._sqlCtrl = null; }
@@ -119,7 +136,7 @@ class TableDetails extends HTMLElement {
     this.loadTableState();
     this.buildDataPanel();
     const allowed = this.allowedTabs;
-    if (allowed.includes('Data')) { this.loadPrimaryKeys(); this.loadData(); }
+    if (allowed.includes('Data')) { this.loadPrimaryKeys(); this.loadForeignKeys(); this.loadData(); }
     if (allowed.includes('Data') || allowed.includes('Structure')) this.loadStructure();
     if (allowed.includes('Relations')) this.loadRelations();
   }
@@ -130,7 +147,8 @@ class TableDetails extends HTMLElement {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
     });
-    if (res.status === 404 && (path === 'primary-keys' || path === 'primary-key-row' || path === 'matching-primary-keys')) {
+    if (res.status === 404 && (path === 'primary-keys' || path === 'primary-key-row' ||
+        path === 'matching-primary-keys' || path === 'foreign-key-references' || path === 'foreign-key-lookup')) {
       throw new Error('The server does not have the related-row API. Rebuild and restart the server.');
     }
     return res.json();
@@ -145,6 +163,8 @@ class TableDetails extends HTMLElement {
   loadTableState() {
     this.dataView = localStorage.getItem(this.storeKey('data-view')) || 'table';
     this.hiddenColumns = new Set();
+    this._showOnlyRequired = true;
+    this._requiredPreviousHidden = new Set();
     this._colFilters = {};
     this._lastFilterCol = null;
     this._sortCol = null;
@@ -162,7 +182,19 @@ class TableDetails extends HTMLElement {
       const raw = localStorage.getItem(this.stateKey());
       if (!raw) return;
       const s = JSON.parse(raw);
-      if (Array.isArray(s.hidden)) this.hiddenColumns = new Set(s.hidden);
+      if (Array.isArray(s.hidden)) {
+        this.hiddenColumns = new Set(s.hidden);
+        this._showOnlyRequired = false;
+        this._requiredPreviousHidden = null;
+      }
+      if (s.showOnlyRequired === false) {
+        this._showOnlyRequired = false;
+        this._requiredPreviousHidden = null;
+      }
+      if (s.showOnlyRequired === true && Array.isArray(s.requiredPreviousHidden)) {
+        this._showOnlyRequired = true;
+        this._requiredPreviousHidden = new Set(s.requiredPreviousHidden);
+      }
       if (s.filters && typeof s.filters === 'object') this._colFilters = s.filters;
       if (typeof s.sortCol === 'string') this._sortCol = s.sortCol;
       if (s.sortDir === -1 || s.sortDir === 1) this._sortDir = s.sortDir;
@@ -183,6 +215,8 @@ class TableDetails extends HTMLElement {
     try {
       localStorage.setItem(this.stateKey(), JSON.stringify({
         hidden: [...this.hiddenColumns],
+        showOnlyRequired: this._showOnlyRequired,
+        requiredPreviousHidden: this._requiredPreviousHidden ? [...this._requiredPreviousHidden] : null,
         filters: this._colFilters,
         sortCol: this._sortCol,
         sortDir: this._sortDir,
@@ -352,6 +386,7 @@ class TableDetails extends HTMLElement {
   // large text input) plus a results container. Kept separate from renderData
   // so typing in the search box doesn't lose focus on every reload.
   buildDataPanel() {
+    this._syncColumnChooser = null;
     const target = this.panel('data');
     if (!target) return;
     target.innerHTML = '';
@@ -466,6 +501,12 @@ class TableDetails extends HTMLElement {
     columnError.className = 'alert alert-warning alert-soft mb-3 hidden';
     target.appendChild(columnError);
 
+    const foreignKeyError = document.createElement('div');
+    foreignKeyError.setAttribute('data-foreign-key-error', '');
+    foreignKeyError.setAttribute('role', 'alert');
+    foreignKeyError.className = 'alert alert-warning alert-soft mb-3 hidden';
+    target.appendChild(foreignKeyError);
+
     const results = document.createElement('div');
     results.setAttribute('data-results', '');
     results.setAttribute('data-pin', '');
@@ -498,13 +539,42 @@ class TableDetails extends HTMLElement {
     }
   }
 
-  referenceMatches(column, value) {
+  async loadForeignKeys() {
+    const version = ++this._foreignKeyVersion;
+    try {
+      const d = await this.api('foreign-key-references', {
+        connectionString: this.cs, database: this.database, schema: this.schema, table: this.table,
+      });
+      if (!d.ok) throw new Error(d.error || 'Failed to load foreign keys.');
+      if (version !== this._foreignKeyVersion) return;
+      this._foreignKeys = d.references;
+      this.updateReferenceCells();
+    } catch (e) {
+      if (version !== this._foreignKeyVersion) return;
+      const error = this.querySelector('[data-foreign-key-error]');
+      if (error) {
+        error.textContent = 'Foreign-key lookup unavailable: ' + ((e && e.message) || 'Failed to load foreign keys.');
+        error.classList.remove('hidden');
+      }
+    }
+  }
+
+  referenceMatches(column, value, row, inferredMatches) {
     if (value === null || value === undefined || !['string', 'number', 'boolean'].includes(typeof value)) return [];
     const name = column.toLowerCase();
     const sameTable = key => key.schemaName === this.schema && key.tableName === this.table;
-    if (this.isPrimaryKeyColumn(column)) return [];
-    return this._primaryKeys.filter(key => !sameTable(key) && key.keyCount === 1 &&
-      key.columnName.toLowerCase() === name);
+    const inferred = inferredMatches || (this.isPrimaryKeyColumn(column) ? [] :
+      this._primaryKeys.filter(key => !sameTable(key) && key.keyCount === 1 &&
+        key.columnName.toLowerCase() === name));
+    const foreign = !row ? [] : this._foreignKeys.filter(key =>
+      key.columns.some(part => part.sourceColumn.toLowerCase() === name)
+    ).map(key => ({
+      ...key, kind: 'foreign', values: key.columns.map(part => row[part.sourceColumn]),
+    })).filter(key => key.values.every(item => item !== null && item !== undefined &&
+      ['string', 'number', 'boolean'].includes(typeof item)));
+    return foreign.concat(inferred.filter(key => !foreign.some(fk =>
+      fk.schemaName === key.schemaName && fk.tableName === key.tableName && fk.columns.length === 1 &&
+      fk.columns[0].targetColumn.toLowerCase() === key.columnName.toLowerCase())));
   }
 
   isPrimaryKeyColumn(column) {
@@ -530,13 +600,81 @@ class TableDetails extends HTMLElement {
     });
   }
 
+  resetReferenceChecks() {
+    this._referenceCheckVersion++;
+    this._referenceCheckCache.clear();
+    this.runReferenceChecks();
+  }
+
+  runReferenceChecks() {
+    while (this._referenceCheckQueue.length && this._referenceChecksRunning < 4) {
+      const job = this._referenceCheckQueue.shift();
+      if (job.version !== this._referenceCheckVersion) {
+        job.resolve([]);
+        continue;
+      }
+      this._referenceChecksRunning++;
+      this.findReferenceMatches(job.matches, job.value).then(job.resolve, job.reject).finally(() => {
+        this._referenceChecksRunning--;
+        this.runReferenceChecks();
+      });
+    }
+  }
+
+  async findReferenceMatches(matches, value) {
+    const inferred = matches.filter(key => key.kind !== 'foreign');
+    const foreign = matches.filter(key => key.kind === 'foreign');
+    const connectionString = this.cs;
+    const database = this.database;
+    const results = await Promise.all([
+      inferred.length ? this.api('matching-primary-keys', { connectionString, database, matches: inferred, value })
+        : Promise.resolve({ ok: true, matches: [] }),
+      foreign.length ? this.api('foreign-key-lookup', {
+        connectionString, database, schema: this.schema, table: this.table,
+        matches: foreign.map(key => ({ id: key.id, values: key.values })), includeRow: false,
+      }) : Promise.resolve({ ok: true, matches: [] }),
+    ]);
+    const failed = results.find(result => !result.ok);
+    if (failed) throw new Error(failed.error || 'Failed to check matching tables.');
+    return results[1].matches.concat(results[0].matches);
+  }
+
   updateReferenceCell(td, row, column, matches) {
+    const token = (td._referenceCheckToken || 0) + 1;
+    td._referenceCheckToken = token;
+    td._referenceMatches = [];
+    td.style.textDecoration = '';
+    td.title = '';
+    if (td._editing) return;
     const value = row[column];
-    const active = !td._editing && value !== null && value !== undefined &&
-      ['string', 'number', 'boolean'].includes(typeof value) &&
-      (matches || this.referenceMatches(column, value)).length > 0;
-    td.style.textDecoration = active ? 'underline' : '';
-    td.title = active ? 'Ctrl+click to view a related row' : '';
+    const candidates = this.referenceMatches(column, value, row, matches);
+    if (!candidates.length) return;
+    const version = this._referenceCheckVersion;
+    const cacheKey = JSON.stringify([candidates.some(key => key.kind !== 'foreign') ? value : null, candidates]);
+    let check = this._referenceCheckCache.get(cacheKey);
+    if (!check) {
+      check = new Promise((resolve, reject) => {
+        this._referenceCheckQueue.push({ matches: candidates, value, version, resolve, reject });
+        this.runReferenceChecks();
+      });
+      this._referenceCheckCache.set(cacheKey, check);
+    }
+    check.then(found => {
+      if (version !== this._referenceCheckVersion || token !== td._referenceCheckToken || td._editing) return;
+      td._referenceMatches = found;
+      if (found.length) {
+        td.style.textDecoration = 'underline';
+        td.title = 'Ctrl+click to view a related row';
+      }
+    }).catch(e => {
+      if (this._referenceCheckCache.get(cacheKey) === check) this._referenceCheckCache.delete(cacheKey);
+      if (version !== this._referenceCheckVersion || token !== td._referenceCheckToken) return;
+      const error = this.querySelector('[data-lookup-error]');
+      if (error) {
+        error.textContent = 'Related-row lookup unavailable: ' + ((e && e.message) || 'Failed to check matching tables.');
+        error.classList.remove('hidden');
+      }
+    });
   }
 
   updateReferenceCells() {
@@ -551,17 +689,26 @@ class TableDetails extends HTMLElement {
   openReferenceModal(matches, value) {
     const connectionString = this.cs;
     const database = this.database;
+    const sourceSchema = this.schema;
+    const sourceTable = this.table;
     const dialog = document.createElement('dialog');
     dialog.className = 'modal';
     const box = document.createElement('div');
     box.className = 'modal-box max-w-2xl';
     box.style.maxHeight = '90vh';
+    box.style.display = 'flex';
+    box.style.flexDirection = 'column';
+    box.style.overflow = 'hidden';
     let closed = false;
     const header = document.createElement('div');
-    header.className = 'flex items-center justify-between gap-3 mb-4';
+    header.className = 'flex flex-wrap items-center justify-between gap-3 mb-4';
+    header.style.flexShrink = '0';
     const title = document.createElement('h3');
     title.className = 'text-lg font-bold min-w-0';
     title.textContent = 'Related row';
+    const legend = document.createElement('span');
+    legend.className = 'text-warning text-xs';
+    legend.textContent = 'Yellow field names are required';
     const filterArea = document.createElement('div');
     filterArea.className = 'shrink-0';
     filterArea.hidden = true;
@@ -571,20 +718,29 @@ class TableDetails extends HTMLElement {
     filterInput.placeholder = 'Filter properties or values';
     filterInput.setAttribute('aria-label', 'Filter row properties or values');
     filterArea.appendChild(filterInput);
-    header.append(title, filterArea);
+    header.append(title, legend, filterArea);
     box.appendChild(header);
 
     const content = document.createElement('div');
+    content.style.minHeight = '0';
+    content.style.overflowY = 'auto';
     let filterRows = [];
     let noFilterResults = null;
-    filterInput.addEventListener('input', () => {
+    let showRemaining = false;
+    let searchIncludesOptional = true;
+    const applyRowFilter = () => {
       const term = filterInput.value.trim().toLowerCase();
       let visible = 0;
       filterRows.forEach(item => {
-        item.row.hidden = !item.text.includes(term);
+        item.row.hidden = !(item.required || showRemaining || (term && searchIncludesOptional)) ||
+          !item.text.includes(term);
         if (!item.row.hidden) visible++;
       });
       if (noFilterResults) noFilterResults.hidden = visible > 0;
+    };
+    filterInput.addEventListener('input', () => {
+      searchIncludesOptional = true;
+      applyRowFilter();
     });
     let requestId = 0;
     const load = async (key) => {
@@ -612,20 +768,34 @@ class TableDetails extends HTMLElement {
       filterInput.value = '';
       filterRows = [];
       noFilterResults = null;
+      showRemaining = false;
+      searchIncludesOptional = true;
       content.textContent = 'Loading row...';
       try {
-        const d = await this.api('primary-key-row', {
-          connectionString, database, schema: key.schemaName,
-          table: key.tableName, column: key.columnName, value,
-        });
-        if (currentRequest !== requestId) return;
+        const [d, metadata] = await Promise.all([
+          key.kind === 'foreign'
+            ? this.api('foreign-key-lookup', {
+              connectionString, database, schema: sourceSchema, table: sourceTable,
+              matches: [{ id: key.id, values: key.values }], includeRow: true,
+            })
+            : this.api('primary-key-row', {
+              connectionString, database, schema: key.schemaName,
+              table: key.tableName, column: key.columnName, value,
+            }),
+          this.api('columns', { connectionString, database, schema: key.schemaName, table: key.tableName }),
+        ]);
+        if (closed || currentRequest !== requestId) return;
         if (!d.ok) throw new Error(d.error || 'Failed to load row.');
+        if (!metadata.ok) throw new Error(metadata.error || 'Failed to load column metadata.');
         content.innerHTML = '';
         if (!d.row) { content.textContent = 'No matching row found.'; return; }
         const table = document.createElement('table');
         table.className = 'table table-zebra table-sm';
         const body = document.createElement('tbody');
         const entries = Object.entries(d.row);
+        const nullable = Array.isArray(metadata.columns)
+          ? this.nullableColumns(entries.map(([column]) => column), metadata.columns) : null;
+        if (!nullable) throw new Error('Column nullability metadata is unavailable.');
         entries.forEach(([column, cellValue]) => {
           const tr = document.createElement('tr');
           const th = document.createElement('th');
@@ -633,9 +803,18 @@ class TableDetails extends HTMLElement {
           th.textContent = column;
           td.textContent = cellValue === null ? 'NULL' :
             (typeof cellValue === 'object' ? JSON.stringify(cellValue) : String(cellValue));
+          if (nullable.has(column)) {
+            [th, td].forEach(cell => {
+              cell.style.fontStyle = 'italic';
+              cell.style.fontSize = '90%';
+            });
+          } else {
+            th.className = 'text-warning';
+          }
           tr.append(th, td);
           body.appendChild(tr);
-          filterRows.push({ row: tr, text: (column + '\n' + td.textContent).toLowerCase() });
+          filterRows.push({ row: tr, required: !nullable.has(column),
+            text: (column + '\n' + td.textContent).toLowerCase() });
         });
         table.appendChild(body);
         content.appendChild(table);
@@ -647,14 +826,33 @@ class TableDetails extends HTMLElement {
           noFilterResults.hidden = true;
           content.appendChild(noFilterResults);
         }
+        if (nullable.size) {
+          const showOptionalText = 'Show rest of ' + (nullable.size > 1 ? nullable.size + ' ' : '') + 'optional columns';
+          const showButton = document.createElement('button');
+          showButton.type = 'button';
+          showButton.className = 'link text-primary mt-3';
+          showButton.style.opacity = '0.8';
+          showButton.textContent = showOptionalText;
+          showButton.setAttribute('aria-expanded', 'false');
+          showButton.addEventListener('click', () => {
+            showRemaining = !showRemaining;
+            if (!showRemaining) searchIncludesOptional = false;
+            showButton.textContent = showRemaining ? 'Show required columns only' : showOptionalText;
+            showButton.setAttribute('aria-expanded', String(showRemaining));
+            applyRowFilter();
+          });
+          content.appendChild(showButton);
+        }
+        applyRowFilter();
       } catch (e) {
-        if (currentRequest !== requestId) return;
+        if (closed || currentRequest !== requestId) return;
         content.textContent = 'Failed to load row: ' + ((e && e.message) || 'Request failed.');
       }
     };
 
     const chooser = document.createElement('div');
     chooser.className = 'flex items-center gap-2 mb-3';
+    chooser.style.flexShrink = '0';
     chooser.hidden = true;
     const select = document.createElement('select');
     select.className = 'select select-bordered select-sm flex-1 min-w-0';
@@ -684,11 +882,21 @@ class TableDetails extends HTMLElement {
     document.body.appendChild(dialog);
     dialog.addEventListener('close', () => { closed = true; dialog.remove(); });
     dialog.showModal();
-    this.api('matching-primary-keys', { connectionString, database, matches, value })
-      .then(d => {
+    const inferred = matches.filter(key => key.kind !== 'foreign');
+    const foreign = matches.filter(key => key.kind === 'foreign');
+    Promise.all([
+      inferred.length ? this.api('matching-primary-keys', { connectionString, database, matches: inferred, value })
+        : Promise.resolve({ ok: true, matches: [] }),
+      foreign.length ? this.api('foreign-key-lookup', {
+        connectionString, database, schema: sourceSchema, table: sourceTable,
+        matches: foreign.map(key => ({ id: key.id, values: key.values })), includeRow: false,
+      }) : Promise.resolve({ ok: true, matches: [] }),
+    ])
+      .then(results => {
         if (closed) return;
-        if (!d.ok) throw new Error(d.error || 'Failed to check matching tables.');
-        available = d.matches;
+        const failed = results.find(result => !result.ok);
+        if (failed) throw new Error(failed.error || 'Failed to check matching tables.');
+        available = results[1].matches.concat(results[0].matches);
         if (!available.length) {
           content.textContent = 'No matching rows found.';
         } else if (available.length === 1) {
@@ -697,7 +905,9 @@ class TableDetails extends HTMLElement {
           available.forEach((key, index) => {
             const option = document.createElement('option');
             option.value = String(index);
-            option.textContent = key.schemaName + '.' + key.tableName;
+            const duplicate = available.filter(item => item.schemaName === key.schemaName && item.tableName === key.tableName).length > 1;
+            option.textContent = key.schemaName + '.' + key.tableName + (duplicate && key.kind === 'foreign'
+              ? ' (' + key.columns.map(part => part.sourceColumn + ' → ' + part.targetColumn).join(', ') + ')' : '');
             select.appendChild(option);
           });
           chooser.hidden = false;
@@ -712,6 +922,7 @@ class TableDetails extends HTMLElement {
   async loadData() {
     const target = this.results();
     if (!target) return;
+    this.resetReferenceChecks();
     this.loadSelection();
     this._lastCheckedIndex = null;
     this.info(target, 'Loading data…');
@@ -766,12 +977,12 @@ class TableDetails extends HTMLElement {
       return;
     }
 
-    // Column chooser: only when there are more than 5 columns. It lives in the
-    // toolbar row (data-colslot) next to the Table/JSON toggle.
+    // Keep the chooser available for every table so the default can be changed.
     const colSlot = this.querySelector('[data-colslot]');
     if (colSlot) {
       colSlot.innerHTML = '';
-      if (d.columns.length > 5) colSlot.appendChild(this.columnChooser(this.results(), d));
+      this._syncColumnChooser = null;
+      if (d.columns.length) colSlot.appendChild(this.columnChooser(this.results(), d));
     }
 
     const visible = d.columns.filter(c => !this.hiddenColumns.has(c));
@@ -911,13 +1122,13 @@ class TableDetails extends HTMLElement {
         this.updateReferenceCell(td, row, c, matchesByColumn.get(c));
         td.addEventListener('click', (e) => {
           if (!e.ctrlKey || td._editing || e.detail > 1) return;
-          const matches = this.referenceMatches(c, row[c]);
+          const matches = td._referenceMatches;
           if (!matches.length) return;
           e.preventDefault();
           this.openReferenceModal(matches, row[c]);
         });
         td.addEventListener('dblclick', (e) => {
-          if (!e.ctrlKey || !this.referenceMatches(c, row[c]).length) this.beginCellEdit(td, row, c);
+          if (!e.ctrlKey || !td._referenceMatches.length) this.beginCellEdit(td, row, c);
         });
         tr.appendChild(td);
       });
@@ -1010,7 +1221,7 @@ class TableDetails extends HTMLElement {
     const restore = () => {
       td._editing = false;
       this.renderCell(td, row[col]);
-      this.updateReferenceCell(td, row, col);
+      this.updateReferenceCells();
     };
     const doCancel = () => restore();
     const doCommit = async () => {
@@ -1025,6 +1236,7 @@ class TableDetails extends HTMLElement {
         if (affected === 0) throw new Error('No rows matched (table needs a primary key).');
         const oldKey = this.rowKey(row);
         row[col] = newVal === '' ? null : newVal;
+        this.resetReferenceChecks();
         this.rekeySelection(oldKey, row);
         restore();
       } catch (e) {
@@ -1733,6 +1945,17 @@ class TableDetails extends HTMLElement {
     return this.columnDropdown(target, d);
   }
 
+  nullableColumns(columns, structureColumns = this._structColumns) {
+    const metadata = new Map(structureColumns.map(column => [column.name, column.isNullable]));
+    const nullable = new Set();
+    for (const column of columns) {
+      const value = metadata.get(column);
+      if (value !== true && value !== false && value !== 0 && value !== 1) return null;
+      if (value === true || value === 1) nullable.add(column);
+    }
+    return nullable;
+  }
+
   // Multi-check dropdown with a filter box, used when there are many columns.
   columnDropdown(target, d) {
     const details = document.createElement('details');
@@ -1771,9 +1994,12 @@ class TableDetails extends HTMLElement {
     allCb.checked = this.hiddenColumns.size === 0;
     allCb.indeterminate = this.hiddenColumns.size > 0 && this.hiddenColumns.size < d.columns.length;
     allCb.addEventListener('change', () => {
+      this._showOnlyRequired = false;
+      this._requiredPreviousHidden = null;
       if (allCb.checked) this.hiddenColumns.clear();
       else d.columns.forEach(c => this.hiddenColumns.add(c));
       cbs.forEach(x => { x.checked = allCb.checked; });
+      requiredCb.checked = false;
       syncSummary();
       this.renderResults();
     });
@@ -1781,6 +2007,36 @@ class TableDetails extends HTMLElement {
     allSpan.className = 'label-text';
     allSpan.textContent = 'Select all';
     allLabel.append(allCb, allSpan);
+
+    const requiredLabel = document.createElement('label');
+    requiredLabel.className = 'label cursor-pointer justify-start gap-2 font-semibold';
+    const requiredCb = document.createElement('input');
+    requiredCb.type = 'checkbox';
+    requiredCb.className = 'checkbox checkbox-sm';
+    requiredCb.addEventListener('change', () => {
+      if (requiredCb.checked) {
+        const nullable = this.nullableColumns(d.columns);
+        if (!nullable) {
+          requiredCb.checked = false;
+          requiredCb.title = 'Column nullability metadata is unavailable.';
+          return;
+        }
+        this._requiredPreviousHidden = new Set(this.hiddenColumns);
+        this._showOnlyRequired = true;
+        this.hiddenColumns = nullable;
+      } else {
+        this._showOnlyRequired = false;
+        this.hiddenColumns = new Set(this._requiredPreviousHidden);
+        this._requiredPreviousHidden = null;
+      }
+      cbs.forEach((cb, i) => { cb.checked = !this.hiddenColumns.has(d.columns[i]); });
+      syncSummary();
+      this.renderResults();
+    });
+    const requiredSpan = document.createElement('span');
+    requiredSpan.className = 'label-text';
+    requiredSpan.textContent = 'Show Only required';
+    requiredLabel.append(requiredCb, requiredSpan);
 
     const list = document.createElement('div');
     list.className = 'flex max-h-64 flex-col overflow-y-auto';
@@ -1795,6 +2051,9 @@ class TableDetails extends HTMLElement {
       cb.checked = !this.hiddenColumns.has(c);
       cbs.push(cb);
       cb.addEventListener('change', () => {
+        this._showOnlyRequired = false;
+        this._requiredPreviousHidden = null;
+        requiredCb.checked = false;
         if (cb.checked) this.hiddenColumns.delete(c);
         else this.hiddenColumns.add(c);
         syncSummary();
@@ -1815,7 +2074,21 @@ class TableDetails extends HTMLElement {
     filter.addEventListener('input', () => { this._colFilter = filter.value; applyFilter(); });
     applyFilter();
 
-    content.append(filter, allLabel, list);
+    this._syncColumnChooser = (refreshResults = true) => {
+      const nullable = this._structureStatus === 'ready' ? this.nullableColumns(d.columns) : null;
+      requiredCb.disabled = !nullable && !this._showOnlyRequired;
+      requiredCb.title = nullable ? 'Show only non-nullable columns' :
+        (this._structureStatus === 'loading' ? 'Loading column metadata...' : 'Column nullability metadata is unavailable.');
+      requiredCb.checked = this._showOnlyRequired;
+      if (nullable && this._showOnlyRequired) {
+        this.hiddenColumns = nullable;
+        if (refreshResults) this.renderResults();
+      }
+      cbs.forEach((cb, i) => { cb.checked = !this.hiddenColumns.has(d.columns[i]); });
+      syncSummary();
+    };
+    this._syncColumnChooser(false);
+    content.append(filter, allLabel, requiredLabel, list);
     details.appendChild(content);
     return details;
   }
@@ -2001,6 +2274,8 @@ class TableDetails extends HTMLElement {
   // ---- Structure tab -----------------------------------------------------
   async loadStructure() {
     const version = ++this._structureVersion;
+    this._structureStatus = 'loading';
+    if (this._syncColumnChooser) this._syncColumnChooser();
     const target = this.panel('structure');
     let results = null;
     if (target) {
@@ -2018,10 +2293,14 @@ class TableDetails extends HTMLElement {
       if (version !== this._structureVersion) return;
       if (!d.ok) throw new Error(d.error || 'Failed to load column metadata.');
       this._structColumns = d.columns || [];
+      this._structureStatus = 'ready';
       this.updateForeignKeyIndicators();
+      if (this._syncColumnChooser) this._syncColumnChooser();
       if (results) this.renderStructure();
     } catch (e) {
       if (version !== this._structureVersion) return;
+      this._structureStatus = 'error';
+      if (this._syncColumnChooser) this._syncColumnChooser();
       const message = (e && e.message) || 'Failed to load column metadata.';
       if (results) this.error(results, message);
       const error = this.querySelector('[data-column-error]');
