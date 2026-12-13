@@ -1,6 +1,7 @@
 import {
   TableInfo,
   ColumnInfo,
+  PrimaryKeyColumn,
   TableData,
   ObjectCategories,
   RoutineCategories,
@@ -42,6 +43,24 @@ export interface DbProvider {
     schema: string,
     table: string
   ): Promise<ColumnInfo[]>;
+
+  listPrimaryKeys(connectionString: string, database: string): Promise<PrimaryKeyColumn[]>;
+
+  findPrimaryKeyMatches(
+    connectionString: string,
+    database: string,
+    keys: PrimaryKeyColumn[],
+    value: string | number | boolean
+  ): Promise<PrimaryKeyColumn[]>;
+
+  getRowByPrimaryKey(
+    connectionString: string,
+    database: string,
+    schema: string,
+    table: string,
+    column: string,
+    value: string | number | boolean
+  ): Promise<Record<string, unknown> | null>;
 
   getRelations(
     connectionString: string,
