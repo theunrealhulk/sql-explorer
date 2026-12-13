@@ -124,6 +124,18 @@ export interface PrimaryKeyColumn {
   keyCount: number;
 }
 
+export interface ForeignKeyReference {
+  id: string;
+  schemaName: string;
+  tableName: string;
+  columns: { sourceColumn: string; targetColumn: string }[];
+}
+
+export interface ForeignKeyLookup {
+  reference: ForeignKeyReference;
+  values: (string | number | boolean)[];
+}
+
 export interface TableData {
   columns: string[];
   rows: Record<string, unknown>[];
@@ -675,6 +687,60 @@ export class SqlServerModel {
   }
 
   // Column definitions for a single table or view
+  static async getForeignKeyReferences(
+    connectionString: string, database: string, schema: string, table: string
+  ): Promise<ForeignKeyReference[]> {
+    const pool = await getPool(connectionString);
+    try {
+      const objectId = `${qid(database)}.${qid(schema)}.${qid(table)}`.replace(/'/g, "''");
+      const result = await pool.request().query<{
+        id: number; schemaName: string; tableName: string; sourceColumn: string; targetColumn: string;
+      }>(`
+        SELECT fkc.constraint_object_id AS id, rs.name AS schemaName, rt.name AS tableName,
+               pc.name AS sourceColumn, rc.name AS targetColumn
+        FROM ${qid(database)}.sys.foreign_key_columns fkc
+        JOIN ${qid(database)}.sys.columns pc ON pc.object_id = fkc.parent_object_id AND pc.column_id = fkc.parent_column_id
+        JOIN ${qid(database)}.sys.columns rc ON rc.object_id = fkc.referenced_object_id AND rc.column_id = fkc.referenced_column_id
+        JOIN ${qid(database)}.sys.tables rt ON rt.object_id = fkc.referenced_object_id
+        JOIN ${qid(database)}.sys.schemas rs ON rs.schema_id = rt.schema_id
+        WHERE fkc.parent_object_id = OBJECT_ID('${objectId}')
+        ORDER BY fkc.constraint_object_id, fkc.constraint_column_id`);
+      const grouped = new Map<number, ForeignKeyReference>();
+      for (const fk of result.recordset) {
+        if (!grouped.has(fk.id)) grouped.set(fk.id, {
+          id: String(fk.id), schemaName: fk.schemaName, tableName: fk.tableName, columns: [],
+        });
+        grouped.get(fk.id)!.columns.push({ sourceColumn: fk.sourceColumn, targetColumn: fk.targetColumn });
+      }
+      return [...grouped.values()];
+    } finally {
+      await pool.close();
+    }
+  }
+
+  static async queryForeignKeyRows(
+    connectionString: string, database: string, lookups: ForeignKeyLookup[], includeRow: boolean
+  ): Promise<(Record<string, unknown> | null)[]> {
+    if (!lookups.length) return [];
+    const pool = await getPool(connectionString);
+    try {
+      return await Promise.all(lookups.map(async ({ reference, values }) => {
+        const request = pool.request();
+        const where = reference.columns.map((column, i) => {
+          request.input('value' + i, primaryKeyParameter(values[i]));
+          return `${qid(column.targetColumn)} = @value${i}`;
+        }).join(' AND ');
+        const fields = includeRow ? '*' : '1 AS found';
+        const result = await request.query<Record<string, unknown>>(
+          `SELECT TOP (1) ${fields} FROM ${qid(database)}.${qid(reference.schemaName)}.${qid(reference.tableName)} WHERE ${where}`
+        );
+        return result.recordset[0] ?? null;
+      }));
+    } finally {
+      await pool.close();
+    }
+  }
+
   static async listColumns(
     connectionString: string,
     database: string,
