@@ -9,9 +9,13 @@ A lightweight, browser-based SQL Server explorer. Connect with a connection stri
 - Inspect table columns, foreign keys and relationships
 - Visualize database relations (D3-powered diagrams)
 - View and page through table data
+- Tables initially show only non-nullable columns; the column chooser can restore or customize the selection
 - Identify primary-key and foreign-key columns by their yellow and cyan key icons
 - Ctrl-click an underlined non-primary-key value to inspect matching rows in other tables with a single-column primary key; a sole match opens immediately
-- Filter related-row properties and values when the row has more than 20 columns
+- Ctrl-click foreign-key values to follow declared references, including composite keys and differently named columns
+- Related-row links appear after matching rows are confirmed
+- Related-row popups initially show required columns, with a toggle for optional values
+- Filter all related-row properties and values when the row has more than 20 columns
 - Open a related table from its popup, reusing an existing tab when available
 - Run ad‑hoc SQL queries with a CodeMirror-based editor (SQL syntax + linting)
 - View definitions of views
@@ -141,6 +145,8 @@ All endpoints are served under `/api` and accept `POST` (unless noted). They gen
 | `POST /api/tables` | List tables |
 | `POST /api/columns` | List columns for a table |
 | `POST /api/primary-keys` | List table primary-key columns |
+| `POST /api/foreign-key-references` | List outgoing foreign-key column mappings |
+| `POST /api/foreign-key-lookup` | Check or fetch rows referenced by foreign-key values |
 | `POST /api/matching-primary-keys` | Find candidate tables containing a primary-key value |
 | `POST /api/primary-key-row` | Fetch a row by a single-column primary key |
 | `POST /api/data` | Fetch table data |
