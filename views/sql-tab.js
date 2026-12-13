@@ -721,11 +721,45 @@ window.SqlScratchTab = {
   _queryHeader(sqlText, set) {
     const wrap = document.createElement('div');
     wrap.className = 'mb-2 flex items-start gap-2 rounded-lg bg-warning text-warning-content shadow-md p-2';
+
+    const visibleSqlLines = String(sqlText || '')
+      .split(/\r?\n/)
+      .map(line => line.trim())
+      .filter(line => line && !line.startsWith('--'));
+    const collapsedText = visibleSqlLines.join(' ');
+    const expandedText = visibleSqlLines.join('\n');
+    const collapsible = visibleSqlLines.length > 1;
+
     const pre = document.createElement('pre');
-    pre.className = 'flex-1 overflow-auto text-sm font-bold whitespace-pre-wrap font-mono m-0';
+    pre.className = collapsible
+      ? 'flex-1 overflow-hidden text-ellipsis whitespace-nowrap text-sm font-bold font-mono m-0'
+      : 'flex-1 overflow-auto text-sm font-bold whitespace-pre-wrap font-mono m-0';
     const code = document.createElement('code');
-    code.textContent = sqlText;
+    code.textContent = collapsible ? collapsedText : (expandedText || String(sqlText || '').trim());
     pre.appendChild(code);
+
+    let toggleBtn = null;
+    if (collapsible) {
+      toggleBtn = document.createElement('button');
+      toggleBtn.type = 'button';
+      toggleBtn.className = 'btn btn-xs btn-square';
+      toggleBtn.title = 'Expand SQL';
+      toggleBtn.setAttribute('aria-expanded', 'false');
+      toggleBtn.innerHTML = '<i data-lucide="chevron-right" class="size-4"></i>';
+      toggleBtn.addEventListener('click', () => {
+        const expanded = toggleBtn.getAttribute('aria-expanded') === 'true';
+        toggleBtn.setAttribute('aria-expanded', expanded ? 'false' : 'true');
+        toggleBtn.title = expanded ? 'Expand SQL' : 'Collapse SQL';
+        toggleBtn.innerHTML = expanded
+          ? '<i data-lucide="chevron-right" class="size-4"></i>'
+          : '<i data-lucide="chevron-down" class="size-4"></i>';
+        code.textContent = expanded ? collapsedText : expandedText;
+        pre.className = expanded
+          ? 'flex-1 overflow-hidden text-ellipsis whitespace-nowrap text-sm font-bold font-mono m-0'
+          : 'flex-1 overflow-auto text-sm font-bold whitespace-pre-wrap font-mono m-0';
+        if (window.lucide) window.lucide.createIcons({ root: toggleBtn });
+      });
+    }
 
     const actions = document.createElement('div');
     actions.className = 'flex shrink-0 gap-1';
@@ -778,6 +812,7 @@ window.SqlScratchTab = {
       actions.appendChild(copyJson);
     }
 
+    if (toggleBtn) wrap.appendChild(toggleBtn);
     wrap.append(pre, actions);
     if (window.lucide) window.lucide.createIcons({ root: wrap });
     return wrap;
