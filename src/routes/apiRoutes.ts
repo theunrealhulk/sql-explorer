@@ -23,6 +23,8 @@ router.post('/search-tables', DatabaseController.searchTables);
 router.post('/tables', DatabaseController.tables);
 router.post('/columns', DatabaseController.columns);
 router.post('/primary-keys', DatabaseController.primaryKeys);
+router.post('/foreign-key-references', DatabaseController.foreignKeyReferences);
+router.post('/foreign-key-lookup', DatabaseController.foreignKeyLookup);
 router.post('/matching-primary-keys', DatabaseController.matchingPrimaryKeys);
 router.post('/primary-key-row', DatabaseController.primaryKeyRow);
 router.post('/data', DatabaseController.data);
