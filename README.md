@@ -9,6 +9,10 @@ A lightweight, browser-based SQL Server explorer. Connect with a connection stri
 - Inspect table columns, foreign keys and relationships
 - Visualize database relations (D3-powered diagrams)
 - View and page through table data
+- Identify primary-key and foreign-key columns by their yellow and cyan key icons
+- Ctrl-click an underlined non-primary-key value to inspect matching rows in other tables with a single-column primary key; a sole match opens immediately
+- Filter related-row properties and values when the row has more than 20 columns
+- Open a related table from its popup, reusing an existing tab when available
 - Run ad‑hoc SQL queries with a CodeMirror-based editor (SQL syntax + linting)
 - View definitions of views
 - Auto-detects the database engine from the connection string and updates the header branding
@@ -136,6 +140,9 @@ All endpoints are served under `/api` and accept `POST` (unless noted). They gen
 | `POST /api/objects` | List object categories |
 | `POST /api/tables` | List tables |
 | `POST /api/columns` | List columns for a table |
+| `POST /api/primary-keys` | List table primary-key columns |
+| `POST /api/matching-primary-keys` | Find candidate tables containing a primary-key value |
+| `POST /api/primary-key-row` | Fetch a row by a single-column primary key |
 | `POST /api/data` | Fetch table data |
 | `POST /api/relations` | Table relationships |
 | `POST /api/db-relations` | Database-wide relationships |
@@ -147,6 +154,7 @@ All endpoints are served under `/api` and accept `POST` (unless noted). They gen
 
 ## Troubleshooting
 
+- **Related-row lookup API unavailable:** rebuild with `npm run build`, then restart the running server so it loads the new API routes.
 - **Logos or assets return 404 / not visible:** you're likely running a stale build. Stop the old server, then `npm run build` and restart with `npm start`. Hard-refresh the browser (`Ctrl+F5`).
 - **Port already in use:** another process is on your `PORT`. Stop it or change `PORT` in `.env`.
 - **Connection errors:** verify the SQL Server host/port, credentials, and that `TrustServerCertificate=True` is set if using a self-signed certificate.
