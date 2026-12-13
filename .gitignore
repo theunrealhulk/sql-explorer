@@ -34,3 +34,4 @@ Thumbs.db
 .idea/
 *.swp
 .vs/**
+views/vendor/codemirror/codemirror.js
