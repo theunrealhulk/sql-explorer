@@ -2,6 +2,7 @@ import Database from 'better-sqlite3';
 import {
   TableInfo,
   ColumnInfo,
+  PrimaryKeyColumn,
   TableData,
   ObjectCategories,
   RoutineCategories,
@@ -64,6 +65,54 @@ interface RawIndex {
 }
 
 export class SqliteModel {
+  static async listPrimaryKeys(connectionString: string, _database: string): Promise<PrimaryKeyColumn[]> {
+    const db = openDb(connectionString);
+    try {
+      const tables = db.prepare(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
+      ).all() as { name: string }[];
+      const keys: PrimaryKeyColumn[] = [];
+      for (const table of tables) {
+        const columns = (db.prepare(`PRAGMA table_info(${qid(table.name)})`).all() as RawColumn[])
+          .filter(column => column.pk > 0);
+        for (const column of columns) {
+          keys.push({ schemaName: 'main', tableName: table.name, columnName: column.name, keyCount: columns.length });
+        }
+      }
+      return keys;
+    } finally {
+      db.close();
+    }
+  }
+
+  static async getRowByPrimaryKey(
+    connectionString: string, _database: string, _schema: string, table: string,
+    column: string, value: string | number | boolean
+  ): Promise<Record<string, unknown> | null> {
+    const db = openDb(connectionString);
+    try {
+      const row = db.prepare(`SELECT * FROM ${qid(table)} WHERE ${qid(column)} = ? LIMIT 1`)
+        .get(typeof value === 'boolean' ? Number(value) : value) as Record<string, unknown> | undefined;
+      return row ?? null;
+    } finally {
+      db.close();
+    }
+  }
+
+  static async findPrimaryKeyMatches(
+    connectionString: string, _database: string, keys: PrimaryKeyColumn[],
+    value: string | number | boolean
+  ): Promise<PrimaryKeyColumn[]> {
+    const db = openDb(connectionString);
+    try {
+      return keys.filter(key => !!db.prepare(
+        `SELECT 1 FROM ${qid(key.tableName)} WHERE ${qid(key.columnName)} = ? LIMIT 1`
+      ).get(typeof value === 'boolean' ? Number(value) : value));
+    } finally {
+      db.close();
+    }
+  }
+
   // "Databases" for SQLite: a single file behaves as one logical database.
   static async listDatabases(connectionString: string): Promise<string[]> {
     const db = openDb(connectionString);
