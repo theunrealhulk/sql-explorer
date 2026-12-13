@@ -48,4 +48,9 @@ app.get('/', (_req, res) => {
 app.use('/api', apiRoutes);
 
 const port = Number(process.env.PORT) || 3000;
-app.listen(port, () => console.log(`http://localhost:${port}`));
+const server = app.listen(port);
+server.on('listening', () => console.log(`http://localhost:${port}`));
+server.on('error', (err: NodeJS.ErrnoException) => {
+  console.error('Failed to start server:', err.message);
+  process.exitCode = 1;
+});
