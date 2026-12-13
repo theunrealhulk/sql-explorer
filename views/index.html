@@ -166,6 +166,13 @@ html[data-theme="dark"] .json-null { color: #d2a8ff; }
 /* Crosshair hover: highlight the hovered row and emphasize the hovered cell. */
 .crosshair-table tbody tr:hover > * { background-color: color-mix(in oklab, var(--color-primary) 12%, transparent) !important; }
 .crosshair-table tbody td:hover { background-color: color-mix(in oklab, var(--color-primary) 30%, transparent) !important; }
+
+/* Yellow dot after the "SQL" tab label when its editor has content. daisyUI
+   renders radio-tab labels via ::after, so the dot is drawn as its background. */
+.tab.has-sql::after {
+  padding-right: 14px;
+  background: radial-gradient(circle, #eab308 0 3.5px, transparent 4px) no-repeat right center / 8px 8px;
+}
 </style>
 </head>
 <body class="bg-base-200 min-h-screen">
@@ -539,11 +546,60 @@ function reorderTabs(fromId, toId, after) {
   saveTabs();
 }
 
+// True when the tab's current database/table has SQL text in its editor. The
+// active tab reads the live SQL-tab state of the mounted component when it
+// matches; otherwise the saved editor contents are checked.
+function tabHasSql(tab, isActive) {
+  if (!tab || tab.type === 'connection') return false;
+  const { db, name, kind } = tabSelection(tab, isActive);
+  if (!db) return false;
+  if (name && kind !== 'table') return false;   // only tables/databases have a SQL editor
+  if (isActive) {
+    const comp = document.querySelector('#detail table-details, #detail db-details');
+    const matches = comp && comp.database === db &&
+      (name ? (comp.tagName === 'TABLE-DETAILS' && comp.table === name) : comp.tagName === 'DB-DETAILS');
+    const input = matches && comp.querySelector('input[role="tab"][aria-label="SQL"]');
+    if (input) return input.classList.contains('has-sql');
+  }
+  try {
+    if (!name) return !!(localStorage.getItem(window.tabKey(tab.id, 'sql-tab:' + db + ':db')) || '').trim();
+    const prefix = window.tabKey(tab.id, 'sql-tab:' + db + ':t:');
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith(prefix) && k.endsWith('.' + name) && (localStorage.getItem(k) || '').trim()) return true;
+    }
+  } catch (e) { /* ignore */ }
+  return false;
+}
+
+// Resolves a tab's current selection: { db, name, kind }. The active tab reads
+// the live state; other tabs read their saved context.
+function tabSelection(tab, isActive) {
+  if (!tab || tab.type === 'connection') return { db: null, name: null, kind: null };
+  if (isActive) {
+    const entry = navHistory[navIndex];
+    const name = currentTable ? currentTable.name : null;
+    return { db: currentDb, name, kind: name ? ((entry && entry.name === name && entry.kind) || 'table') : null };
+  }
+  const c = tab.context || {};
+  const name = c.name || null;
+  return { db: c.db || null, name, kind: name ? (c.kind || 'table') : null };
+}
+
 // Renders the tab strip next to the title plus the trailing "new tab" button.
 function renderTabs() {
   const bar = document.getElementById('db-tabs');
   if (!bar) return;
   bar.innerHTML = '';
+  // Number tabs that show the same table of the same database (and connection)
+  // in tab order, e.g. "1 - tdAddresses", "2 - tdAddresses".
+  const dupKey = (tab, sel) => sel.kind === 'table' && sel.db ? (tab.cs || '') + '\u0000' + sel.db + '\u0000' + sel.name : null;
+  const dupCounts = {};
+  tabs.forEach(tab => {
+    const k = dupKey(tab, tabSelection(tab, tab.id === activeTabId));
+    if (k) dupCounts[k] = (dupCounts[k] || 0) + 1;
+  });
+  const dupSeen = {};
   tabs.forEach(tab => {
     const isActive = tab.id === activeTabId;
     const color = tabColor(tab.id);
@@ -576,12 +632,42 @@ function renderTabs() {
         logo.setAttribute('data-pin-nopin', 'true');
         label.appendChild(logo);
       }
-      const dbName = isActive ? currentDb : (tab.context && tab.context.db);
       const txt = document.createElement('span');
-      txt.textContent = dbName || 'Server';
+      txt.dataset.tabText = '1';
       label.appendChild(txt);
     }
     btn.appendChild(label);
+    // Selected object (table/view/...) for this tab, if any. The tab text shows
+    // that object (or the database); the tooltip always shows the database.
+    let selName = null, selKind = null;
+    if (tab.type !== 'connection') {
+      const sel = tabSelection(tab, isActive);
+      selName = sel.name; selKind = sel.kind;
+      const dbName = sel.db;
+      let text = selName || dbName || 'Server';
+      const k = dupKey(tab, sel);
+      if (k && dupCounts[k] > 1) {
+        dupSeen[k] = (dupSeen[k] || 0) + 1;
+        text = dupSeen[k] + ' - ' + text;
+      }
+      const txt = label.querySelector('[data-tab-text]');
+      if (txt) txt.textContent = text;
+      btn.title = dbName || 'Server';
+    } else {
+      btn.title = 'New connection';
+    }
+    if (selKind === 'table') {
+      const tblIcon = icon('table', 'ml-1');
+      tblIcon.setAttribute('aria-label', 'Table selected');
+      btn.appendChild(tblIcon);
+    }
+    if (tabHasSql(tab, isActive)) {
+      const dot = document.createElement('span');
+      dot.className = 'inline-block rounded-full shrink-0';
+      dot.style.cssText = 'width:8px;height:8px;background-color:#eab308;';
+      dot.title = 'Editor has SQL text';
+      btn.appendChild(dot);
+    }
     btn.addEventListener('click', () => switchTab(tab.id));
     if (tabs.length > 1) {
       const close = document.createElement('span');
@@ -808,6 +894,8 @@ const CRUMB_TAB_ICONS = {
 };
 
 function updateCrumbActions() {
+  // Keep the open-tab SQL dot in sync with the mounted component's SQL state.
+  renderTabs();
   const host = document.getElementById('crumb-actions');
   if (!host) return;
   host.innerHTML = '';
@@ -869,6 +957,14 @@ function updateCrumbActions() {
                   : (label === active ? 'btn-primary' : 'btn-ghost'));
     const icon = CRUMB_TAB_ICONS[label] || 'square';
     btn.innerHTML = '<i data-lucide="' + icon + '" class="size-4"></i>' + label;
+    // Yellow dot when this context's SQL editor holds text.
+    if (label === 'SQL' && comp.querySelector('input[role="tab"][aria-label="SQL"].has-sql')) {
+      const dot = document.createElement('span');
+      dot.className = 'inline-block rounded-full';
+      dot.style.cssText = 'width:8px;height:8px;background-color:#eab308;';
+      dot.title = 'Editor has SQL text';
+      btn.appendChild(dot);
+    }
     if (!isDisabled) {
       btn.addEventListener('click', () => {
         ctrl.select(label);
@@ -2542,6 +2638,235 @@ function categoryNode(cat, items, db) {
   d.appendChild(summary);
   d.appendChild(content);
   return d;
+}
+
+// Opens a database (or one of its tables) in a new tab on the active connection.
+function openInNewTab(db, tableName) {
+  saveContext();
+  const cs = activeCs() || CS;
+  const tab = {
+    id: ++tabSeq, cs, type: null,
+    context: { db, name: tableName || null, kind: tableName ? 'table' : null },
+  };
+  tabs.push(tab);
+  activeTabId = tab.id;
+  navHistory = []; navIndex = -1; updateNavButtons();
+  CS = cs;
+  const csInput = document.getElementById('cs');
+  if (csInput) csInput.value = CS;
+  updateEngineBranding(CS);
+  renderTabs();
+  connect();                   // rebuilds the sidebar and applies the new tab's context
+}
+
+// --- Quick switcher (Shift+F) ----------------------------------------------
+// Floating search box: matching open tabs first (rendered exactly like the
+// tabs), then — below a separator — databases and tables that are not open yet
+// (marked with an external-link icon). Arrow keys move, Enter opens, Esc closes.
+let quickSwitcher = null;
+
+function isEditableTarget(el) {
+  if (!el || !el.tagName) return false;
+  if (el.isContentEditable) return true;
+  return ['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName) || !!el.closest('.cm-editor');
+}
+
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'F' || !e.shiftKey || e.ctrlKey || e.altKey || e.metaKey) return;
+  if (quickSwitcher || isEditableTarget(e.target) || document.querySelector('dialog[open]')) return;
+  e.preventDefault();
+  openQuickSwitcher();
+});
+
+function openQuickSwitcher() {
+  const overlay = document.createElement('div');
+  overlay.style.cssText = 'position:fixed;inset:0;z-index:1000;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.35);';
+  const box = document.createElement('div');
+  box.className = 'bg-base-100 border border-base-300 rounded-box shadow-xl';
+  box.style.cssText = 'width:min(36rem,90vw);padding:.75rem;';
+  const field = document.createElement('label');
+  field.className = 'input input-bordered flex items-center gap-2 w-full';
+  field.appendChild(icon('search'));
+  const input = document.createElement('input');
+  input.type = 'text';
+  input.className = 'grow';
+  input.placeholder = 'Search tabs, databases and tables';
+  field.appendChild(input);
+  const list = document.createElement('div');
+  list.style.cssText = 'max-height:50vh;overflow-y:auto;margin-top:.5rem;display:flex;flex-direction:column;gap:2px;';
+  box.append(field, list);
+  overlay.appendChild(box);
+  document.body.appendChild(overlay);
+
+  let items = [];        // [{ row, activate }]
+  let selIdx = 0;
+  let tableGroups = [];  // server search results for the current term
+  let searchSeq = 0, searchTimer = null;
+  let lastPointer = null;
+
+  const close = () => {
+    clearTimeout(searchTimer);
+    overlay.remove();
+    quickSwitcher = null;
+  };
+  quickSwitcher = { close };
+  overlay.addEventListener('mousedown', (e) => { if (e.target === overlay) close(); });
+
+  const highlight = () => {
+    items.forEach((it, i) => {
+      it.row.style.backgroundColor = i === selIdx ? 'color-mix(in oklab, var(--color-primary) 18%, transparent)' : '';
+    });
+    const cur = items[selIdx];
+    if (cur) cur.row.scrollIntoView({ block: 'nearest' });
+  };
+
+  const addRow = (content, activate) => {
+    const row = document.createElement('div');
+    row.className = 'rounded-box';
+    row.style.cssText = 'display:flex;align-items:center;padding:2px 4px;cursor:pointer;';
+    row.appendChild(content);
+    const idx = items.length;
+    row.addEventListener('mousemove', (e) => {
+      // Ignore the synthetic mousemove fired when the list appears under a
+      // stationary pointer, so the keyboard selection isn't stolen.
+      const moved = lastPointer && (lastPointer.x !== e.clientX || lastPointer.y !== e.clientY);
+      lastPointer = { x: e.clientX, y: e.clientY };
+      if (moved && selIdx !== idx) { selIdx = idx; highlight(); }
+    });
+    row.addEventListener('click', () => { close(); activate(); });
+    list.appendChild(row);
+    items.push({ row, activate });
+  };
+
+  // Non-open database/table entry: engine logo, name, table icon (+ db name for
+  // tables) and a trailing external-link icon.
+  const closedEntry = (db, tableName) => {
+    const el = document.createElement('span');
+    el.className = 'btn btn-sm btn-ghost pointer-events-none';
+    el.style.justifyContent = 'flex-start';
+    const engine = detectEngine(CS);
+    if (engine && engine.logo) {
+      const logo = document.createElement('img');
+      logo.src = engine.logo;
+      logo.alt = engine.title || '';
+      logo.className = 'size-4 shrink-0';
+      el.appendChild(logo);
+    }
+    const txt = document.createElement('span');
+    txt.textContent = tableName || db;
+    el.appendChild(txt);
+    if (tableName) {
+      el.appendChild(icon('table'));
+      const dbTxt = document.createElement('span');
+      dbTxt.className = 'opacity-60 font-normal';
+      dbTxt.textContent = db;
+      el.appendChild(dbTxt);
+    }
+    el.appendChild(icon('external-link', 'opacity-60'));
+    el.title = db;
+    return el;
+  };
+
+  const render = (keepSel) => {
+    const q = input.value.trim().toLowerCase();
+    const prevSel = selIdx;
+    list.innerHTML = '';
+    items = [];
+
+    // 1) Open tabs (cloned from the tab strip so they look identical).
+    const openKeys = new Set();
+    tabs.forEach(tab => {
+      if (tab.type === 'connection') return;
+      const sel = tabSelection(tab, tab.id === activeTabId);
+      if ((tab.cs || '') === (CS || '') && sel.db) {
+        if (!sel.name) openKeys.add('db\u0000' + sel.db);
+        else if (sel.kind === 'table') openKeys.add('t\u0000' + sel.db + '\u0000' + sel.name);
+      }
+      const hay = [sel.name, sel.db || 'Server'].filter(Boolean).join('\u0000').toLowerCase();
+      if (q && !hay.includes(q)) return;
+      const src = document.querySelector('#db-tabs button[data-tab-id="' + tab.id + '"]');
+      if (!src) return;
+      const clone = src.cloneNode(true);
+      clone.removeAttribute('draggable');
+      clone.removeAttribute('data-tab-id');
+      clone.style.boxShadow = '';
+      clone.style.opacity = '';
+      clone.classList.add('pointer-events-none');
+      const x = clone.querySelector('[title="Close tab"]');
+      if (x) x.remove();
+      addRow(clone, () => switchTab(tab.id));
+    });
+    const openCount = items.length;
+
+    // 2) Databases and tables that are not open in any tab (only while typing).
+    const closed = [];
+    if (q && CS) {
+      const seenDbs = new Set();
+      document.querySelectorAll('#tree .db-summary').forEach(s => {
+        const db = s.dataset.db;
+        if (!db || seenDbs.has(db)) return;
+        seenDbs.add(db);
+        if (db.toLowerCase().includes(q) && !openKeys.has('db\u0000' + db)) closed.push({ db, table: null });
+      });
+      tableGroups.forEach(g => (g.tables || []).forEach(t => {
+        if (t.name.toLowerCase().includes(q) && !openKeys.has('t\u0000' + g.database + '\u0000' + t.name)) {
+          closed.push({ db: g.database, table: t.name });
+        }
+      }));
+    }
+    if (openCount && closed.length) {
+      const sep = document.createElement('div');
+      sep.style.cssText = 'border-top:1px solid var(--color-base-300);margin:.35rem 0;';
+      list.appendChild(sep);
+    }
+    closed.forEach(c => addRow(closedEntry(c.db, c.table), () => openInNewTab(c.db, c.table)));
+
+    if (!items.length) {
+      const empty = document.createElement('div');
+      empty.className = 'text-sm opacity-60 p-2';
+      empty.textContent = 'No matches';
+      list.appendChild(empty);
+    }
+    selIdx = keepSel ? Math.min(prevSel, Math.max(0, items.length - 1)) : 0;
+    refreshIcons();
+    highlight();
+  };
+
+  input.addEventListener('input', () => {
+    tableGroups = [];
+    render(false);
+    clearTimeout(searchTimer);
+    const term = input.value.trim();
+    if (!term || !CS) return;
+    searchTimer = setTimeout(async () => {
+      const my = ++searchSeq;
+      const groups = await searchTablesAllDbs(term);
+      if (my !== searchSeq || quickSwitcher === null || input.value.trim() !== term) return;
+      tableGroups = groups;
+      render(true);
+    }, 200);
+  });
+
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      if (items.length) { selIdx = (selIdx + 1) % items.length; highlight(); }
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (items.length) { selIdx = (selIdx - 1 + items.length) % items.length; highlight(); }
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      const it = items[selIdx];
+      if (it) { close(); it.activate(); }
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      close();
+    }
+  });
+
+  render(false);
+  refreshIcons();
+  input.focus();
 }
 </script>
 </body>
