@@ -161,7 +161,31 @@ class DbDetails extends HTMLElement {
       });
     });
     if (active === 'SQL') this.loadSqlTab();
+    this.initSqlIndicator({ cs: this.cs, database: this.database, tabId: this.tabId });
     if (window.updateCrumbActions) window.updateCrumbActions();
+  }
+
+  // Shows a yellow dot on the "SQL" tab while its editor holds text: seeded from
+  // the saved editor contents, then kept live by the editor's change events.
+  initSqlIndicator(opts) {
+    const input = this.querySelector('input[role="tab"][aria-label="SQL"]');
+    if (!input) return;
+    let saved = '';
+    try {
+      if (window.SqlScratchTab) saved = localStorage.getItem(window.SqlScratchTab._storageKey(opts)) || '';
+    } catch (_) { /* ignore */ }
+    input.classList.toggle('has-sql', !!saved.trim());
+    if (this._sqlIndicatorBound) return;
+    this._sqlIndicatorBound = true;
+    this.addEventListener('sql-content-change', (e) => {
+      const panel = this.panel('sql');
+      const tab = this.querySelector('input[role="tab"][aria-label="SQL"]');
+      if (!panel || !tab || !panel.contains(e.target)) return;
+      const has = !!(e.detail && e.detail.hasText);
+      if (tab.classList.contains('has-sql') === has) return;
+      tab.classList.toggle('has-sql', has);
+      if (window.updateCrumbActions) window.updateCrumbActions();
+    });
   }
 
   // Exposes a small controller so an external UI (the breadcrumb action
@@ -518,10 +542,11 @@ class DbDetails extends HTMLElement {
     const c = col.key;
     th.innerHTML = '';
     const box = document.createElement('div');
-    box.className = 'flex items-center gap-1';
+    box.className = 'flex w-full items-center gap-1';
     const input = document.createElement('input');
     input.type = 'text';
-    input.className = 'input input-xs input-bordered w-20';
+    input.className = 'input input-xs input-bordered flex-1';
+    input.style.minWidth = '10rem';
     const opCol = c !== 'name';
     input.placeholder = opCol ? '=,>,<  [1,5]  (1,2)' : 'Filter…';
     input.title = opCol
