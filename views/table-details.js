@@ -31,6 +31,10 @@ class TableDetails extends HTMLElement {
     this._lastCheckedIndex = null;
     this._pendingRows = [];
     this._pendingError = '';
+    this._primaryKeys = [];
+    this._lookupVersion = 0;
+    this._structColumns = [];
+    this._structureVersion = 0;
     this._uid = 'td-' + Math.random().toString(36).slice(2);
   }
 
@@ -66,13 +70,15 @@ class TableDetails extends HTMLElement {
     this.loadTableState();
     this.buildDataPanel();
     const allowed = this.allowedTabs;
-    if (allowed.includes('Data')) this.loadData();
-    if (allowed.includes('Structure')) this.loadStructure();
+    if (allowed.includes('Data')) { this.loadPrimaryKeys(); this.loadData(); }
+    if (allowed.includes('Data') || allowed.includes('Structure')) this.loadStructure();
     if (allowed.includes('Relations')) this.loadRelations();
   }
 
   disconnectedCallback() {
     if (this._onDocClick) document.removeEventListener('click', this._onDocClick);
+    this._lookupVersion++;
+    this._structureVersion++;
     if (this._relKeyHandler) {
       window.removeEventListener('keydown', this._relKeyHandler);
       window.removeEventListener('keyup', this._relKeyHandler);
@@ -101,6 +107,10 @@ class TableDetails extends HTMLElement {
     this._structSortCol = null;
     this._structSortDir = 1;
     this._editMeta = null;
+    this._primaryKeys = [];
+    this._lookupVersion++;
+    this._structColumns = [];
+    this._structureVersion++;
     this._pendingRows = [];
     this._pendingError = '';
     if (this._sqlCtrl) { this._sqlCtrl.destroy(); this._sqlCtrl = null; }
@@ -109,8 +119,8 @@ class TableDetails extends HTMLElement {
     this.loadTableState();
     this.buildDataPanel();
     const allowed = this.allowedTabs;
-    if (allowed.includes('Data')) this.loadData();
-    if (allowed.includes('Structure')) this.loadStructure();
+    if (allowed.includes('Data')) { this.loadPrimaryKeys(); this.loadData(); }
+    if (allowed.includes('Data') || allowed.includes('Structure')) this.loadStructure();
     if (allowed.includes('Relations')) this.loadRelations();
   }
 
@@ -120,6 +130,9 @@ class TableDetails extends HTMLElement {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
     });
+    if (res.status === 404 && (path === 'primary-keys' || path === 'primary-key-row' || path === 'matching-primary-keys')) {
+      throw new Error('The server does not have the related-row API. Rebuild and restart the server.');
+    }
     return res.json();
   }
 
@@ -441,6 +454,18 @@ class TableDetails extends HTMLElement {
     bar.append(colSlot, viewBar, fuzzyLabel, caseLabel, exactLabel, input);
     target.appendChild(bar);
 
+    const lookupError = document.createElement('div');
+    lookupError.setAttribute('data-lookup-error', '');
+    lookupError.setAttribute('role', 'alert');
+    lookupError.className = 'alert alert-warning alert-soft mb-3 hidden';
+    target.appendChild(lookupError);
+
+    const columnError = document.createElement('div');
+    columnError.setAttribute('data-column-error', '');
+    columnError.setAttribute('role', 'alert');
+    columnError.className = 'alert alert-warning alert-soft mb-3 hidden';
+    target.appendChild(columnError);
+
     const results = document.createElement('div');
     results.setAttribute('data-results', '');
     results.setAttribute('data-pin', '');
@@ -452,6 +477,236 @@ class TableDetails extends HTMLElement {
 
   results() {
     return this.panel('data').querySelector('[data-results]');
+  }
+
+  async loadPrimaryKeys() {
+    const version = ++this._lookupVersion;
+    try {
+      const d = await this.api('primary-keys', { connectionString: this.cs, database: this.database });
+      if (!d.ok) throw new Error(d.error || 'Failed to load primary keys.');
+      if (version !== this._lookupVersion) return;
+      this._primaryKeys = d.keys;
+      this.updateReferenceCells();
+      this.updatePrimaryKeyIndicators();
+    } catch (e) {
+      if (version !== this._lookupVersion) return;
+      const error = this.querySelector('[data-lookup-error]');
+      if (error) {
+        error.textContent = 'Related-row lookup unavailable: ' + ((e && e.message) || 'Failed to load primary keys.');
+        error.classList.remove('hidden');
+      }
+    }
+  }
+
+  referenceMatches(column, value) {
+    if (value === null || value === undefined || !['string', 'number', 'boolean'].includes(typeof value)) return [];
+    const name = column.toLowerCase();
+    const sameTable = key => key.schemaName === this.schema && key.tableName === this.table;
+    if (this.isPrimaryKeyColumn(column)) return [];
+    return this._primaryKeys.filter(key => !sameTable(key) && key.keyCount === 1 &&
+      key.columnName.toLowerCase() === name);
+  }
+
+  isPrimaryKeyColumn(column) {
+    const name = column.toLowerCase();
+    return this._primaryKeys.some(key => key.schemaName === this.schema && key.tableName === this.table &&
+      key.columnName.toLowerCase() === name);
+  }
+
+  updatePrimaryKeyIndicators() {
+    this.querySelectorAll('[data-primary-key-column]').forEach(icon => {
+      icon.hidden = !this.isPrimaryKeyColumn(icon._primaryKeyColumn);
+    });
+  }
+
+  isForeignKeyColumn(column) {
+    const name = column.toLowerCase();
+    return this._structColumns.some(col => col.isForeignKey && col.name.toLowerCase() === name);
+  }
+
+  updateForeignKeyIndicators() {
+    this.querySelectorAll('[data-foreign-key-column]').forEach(icon => {
+      icon.hidden = !this.isForeignKeyColumn(icon._foreignKeyColumn);
+    });
+  }
+
+  updateReferenceCell(td, row, column, matches) {
+    const value = row[column];
+    const active = !td._editing && value !== null && value !== undefined &&
+      ['string', 'number', 'boolean'].includes(typeof value) &&
+      (matches || this.referenceMatches(column, value)).length > 0;
+    td.style.textDecoration = active ? 'underline' : '';
+    td.title = active ? 'Ctrl+click to view a related row' : '';
+  }
+
+  updateReferenceCells() {
+    const matchesByColumn = new Map();
+    this.querySelectorAll('[data-reference-cell]').forEach(td => {
+      const { row, column } = td._referenceCellData;
+      if (!matchesByColumn.has(column)) matchesByColumn.set(column, this.referenceMatches(column, ''));
+      this.updateReferenceCell(td, row, column, matchesByColumn.get(column));
+    });
+  }
+
+  openReferenceModal(matches, value) {
+    const connectionString = this.cs;
+    const database = this.database;
+    const dialog = document.createElement('dialog');
+    dialog.className = 'modal';
+    const box = document.createElement('div');
+    box.className = 'modal-box max-w-2xl';
+    box.style.maxHeight = '90vh';
+    let closed = false;
+    const header = document.createElement('div');
+    header.className = 'flex items-center justify-between gap-3 mb-4';
+    const title = document.createElement('h3');
+    title.className = 'text-lg font-bold min-w-0';
+    title.textContent = 'Related row';
+    const filterArea = document.createElement('div');
+    filterArea.className = 'shrink-0';
+    filterArea.hidden = true;
+    const filterInput = document.createElement('input');
+    filterInput.type = 'search';
+    filterInput.className = 'input input-bordered input-sm w-56';
+    filterInput.placeholder = 'Filter properties or values';
+    filterInput.setAttribute('aria-label', 'Filter row properties or values');
+    filterArea.appendChild(filterInput);
+    header.append(title, filterArea);
+    box.appendChild(header);
+
+    const content = document.createElement('div');
+    let filterRows = [];
+    let noFilterResults = null;
+    filterInput.addEventListener('input', () => {
+      const term = filterInput.value.trim().toLowerCase();
+      let visible = 0;
+      filterRows.forEach(item => {
+        item.row.hidden = !item.text.includes(term);
+        if (!item.row.hidden) visible++;
+      });
+      if (noFilterResults) noFilterResults.hidden = visible > 0;
+    });
+    let requestId = 0;
+    const load = async (key) => {
+      const currentRequest = ++requestId;
+      title.textContent = 'Related row - ';
+      const tableLink = document.createElement('button');
+      tableLink.type = 'button';
+      tableLink.className = 'link text-primary';
+      tableLink.textContent = key.tableName;
+      tableLink.title = 'Open ' + key.schemaName + '.' + key.tableName + ' in a tab';
+      tableLink.addEventListener('click', () => {
+        if (typeof window.openRelatedTableInTab !== 'function') {
+          content.textContent = 'Unable to open the related table in a tab.';
+          return;
+        }
+        try {
+          window.openRelatedTableInTab(connectionString, database, key.schemaName, key.tableName, this.tabId);
+          dialog.close();
+        } catch (e) {
+          content.textContent = 'Unable to open the related table: ' + ((e && e.message) || 'Navigation failed.');
+        }
+      });
+      title.appendChild(tableLink);
+      filterArea.hidden = true;
+      filterInput.value = '';
+      filterRows = [];
+      noFilterResults = null;
+      content.textContent = 'Loading row...';
+      try {
+        const d = await this.api('primary-key-row', {
+          connectionString, database, schema: key.schemaName,
+          table: key.tableName, column: key.columnName, value,
+        });
+        if (currentRequest !== requestId) return;
+        if (!d.ok) throw new Error(d.error || 'Failed to load row.');
+        content.innerHTML = '';
+        if (!d.row) { content.textContent = 'No matching row found.'; return; }
+        const table = document.createElement('table');
+        table.className = 'table table-zebra table-sm';
+        const body = document.createElement('tbody');
+        const entries = Object.entries(d.row);
+        entries.forEach(([column, cellValue]) => {
+          const tr = document.createElement('tr');
+          const th = document.createElement('th');
+          const td = document.createElement('td');
+          th.textContent = column;
+          td.textContent = cellValue === null ? 'NULL' :
+            (typeof cellValue === 'object' ? JSON.stringify(cellValue) : String(cellValue));
+          tr.append(th, td);
+          body.appendChild(tr);
+          filterRows.push({ row: tr, text: (column + '\n' + td.textContent).toLowerCase() });
+        });
+        table.appendChild(body);
+        content.appendChild(table);
+        filterArea.hidden = entries.length <= 20;
+        if (!filterArea.hidden) {
+          noFilterResults = document.createElement('p');
+          noFilterResults.className = 'text-base-content/60';
+          noFilterResults.textContent = 'No matching properties or values.';
+          noFilterResults.hidden = true;
+          content.appendChild(noFilterResults);
+        }
+      } catch (e) {
+        if (currentRequest !== requestId) return;
+        content.textContent = 'Failed to load row: ' + ((e && e.message) || 'Request failed.');
+      }
+    };
+
+    const chooser = document.createElement('div');
+    chooser.className = 'flex items-center gap-2 mb-3';
+    chooser.hidden = true;
+    const select = document.createElement('select');
+    select.className = 'select select-bordered select-sm flex-1 min-w-0';
+    let available = [];
+    let confirmed = false;
+    select.addEventListener('change', () => {
+      if (confirmed) load(available[Number(select.value)]);
+    });
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'btn btn-sm shrink-0';
+    button.textContent = 'Load';
+    button.addEventListener('click', () => {
+      confirmed = true;
+      load(available[Number(select.value)]);
+    });
+    chooser.append(select, button);
+    box.appendChild(chooser);
+    content.textContent = 'Checking matching tables...';
+    box.appendChild(content);
+    dialog.appendChild(box);
+    const backdrop = document.createElement('form');
+    backdrop.method = 'dialog';
+    backdrop.className = 'modal-backdrop';
+    backdrop.innerHTML = '<button>close</button>';
+    dialog.appendChild(backdrop);
+    document.body.appendChild(dialog);
+    dialog.addEventListener('close', () => { closed = true; dialog.remove(); });
+    dialog.showModal();
+    this.api('matching-primary-keys', { connectionString, database, matches, value })
+      .then(d => {
+        if (closed) return;
+        if (!d.ok) throw new Error(d.error || 'Failed to check matching tables.');
+        available = d.matches;
+        if (!available.length) {
+          content.textContent = 'No matching rows found.';
+        } else if (available.length === 1) {
+          load(available[0]);
+        } else {
+          available.forEach((key, index) => {
+            const option = document.createElement('option');
+            option.value = String(index);
+            option.textContent = key.schemaName + '.' + key.tableName;
+            select.appendChild(option);
+          });
+          chooser.hidden = false;
+          content.textContent = 'Choose a table to view the matching row.';
+        }
+      })
+      .catch(e => {
+        if (!closed) content.textContent = 'Failed to check matching tables: ' + ((e && e.message) || 'Request failed.');
+      });
   }
 
   async loadData() {
@@ -599,6 +854,7 @@ class TableDetails extends HTMLElement {
     thead.appendChild(htr);
     table.appendChild(thead);
 
+    const matchesByColumn = new Map(visible.map(column => [column, this.referenceMatches(column, '')]));
     const tbody = document.createElement('tbody');
     const rowChecks = [];
     const allSelected = () => d.rows.every(r => this._selectedKeys.has(this.rowKey(r)));
@@ -650,7 +906,19 @@ class TableDetails extends HTMLElement {
         td.className = 'max-w-xs break-words whitespace-normal' +
           (filtered(c) ? ' filter-col' + (i === d.rows.length - 1 ? ' filter-col-bottom' : '') : '');
         this.renderCell(td, row[c]);
-        td.addEventListener('dblclick', () => this.beginCellEdit(td, row, c));
+        td.setAttribute('data-reference-cell', '');
+        td._referenceCellData = { row, column: c };
+        this.updateReferenceCell(td, row, c, matchesByColumn.get(c));
+        td.addEventListener('click', (e) => {
+          if (!e.ctrlKey || td._editing || e.detail > 1) return;
+          const matches = this.referenceMatches(c, row[c]);
+          if (!matches.length) return;
+          e.preventDefault();
+          this.openReferenceModal(matches, row[c]);
+        });
+        td.addEventListener('dblclick', (e) => {
+          if (!e.ctrlKey || !this.referenceMatches(c, row[c]).length) this.beginCellEdit(td, row, c);
+        });
         tr.appendChild(td);
       });
       tbody.appendChild(tr);
@@ -718,6 +986,7 @@ class TableDetails extends HTMLElement {
   beginCellEdit(td, row, col) {
     if (td._editing) return;
     td._editing = true;
+    this.updateReferenceCell(td, row, col);
     const original = row[col] === null || row[col] === undefined ? '' : String(row[col]);
 
     td.innerHTML = '';
@@ -738,7 +1007,11 @@ class TableDetails extends HTMLElement {
     cancel.title = 'Cancel (Esc)';
     cancel.innerHTML = '<i data-lucide="x" class="size-3"></i>';
 
-    const restore = () => { td._editing = false; this.renderCell(td, row[col]); };
+    const restore = () => {
+      td._editing = false;
+      this.renderCell(td, row[col]);
+      this.updateReferenceCell(td, row, col);
+    };
     const doCancel = () => restore();
     const doCommit = async () => {
       const newVal = input.value;
@@ -1163,12 +1436,28 @@ class TableDetails extends HTMLElement {
     const label = document.createElement('span');
     label.className = 'inline-flex cursor-pointer select-none items-center gap-1';
     label.title = 'Sort by ' + c;
+    const keyIcon = document.createElement('span');
+    keyIcon.setAttribute('data-primary-key-column', '');
+    keyIcon.setAttribute('aria-label', 'Primary key');
+    keyIcon._primaryKeyColumn = c;
+    keyIcon.className = 'text-warning';
+    keyIcon.title = 'Primary key';
+    keyIcon.hidden = !this.isPrimaryKeyColumn(c);
+    keyIcon.innerHTML = '<i data-lucide="key-round" class="size-3.5"></i>';
+    const foreignKeyIcon = document.createElement('span');
+    foreignKeyIcon.setAttribute('data-foreign-key-column', '');
+    foreignKeyIcon.setAttribute('aria-label', 'Foreign key');
+    foreignKeyIcon._foreignKeyColumn = c;
+    foreignKeyIcon.style.color = '#06b6d4';
+    foreignKeyIcon.title = 'Foreign key';
+    foreignKeyIcon.hidden = !this.isForeignKeyColumn(c);
+    foreignKeyIcon.innerHTML = '<i data-lucide="key-round" class="size-3.5"></i>';
     const name = document.createElement('span');
     name.textContent = c;
     const arrow = document.createElement('span');
     arrow.className = 'text-base-content/40 text-xs';
     arrow.textContent = this._sortCol === c ? (this._sortDir === 1 ? '\u25b2' : '\u25bc') : '';
-    label.append(name, arrow);
+    label.append(keyIcon, foreignKeyIcon, name, arrow);
     label.addEventListener('click', () => {
       if (this._sortCol === c) this._sortDir = -this._sortDir;
       else { this._sortCol = c; this._sortDir = 1; }
@@ -1711,20 +2000,36 @@ class TableDetails extends HTMLElement {
 
   // ---- Structure tab -----------------------------------------------------
   async loadStructure() {
+    const version = ++this._structureVersion;
     const target = this.panel('structure');
-    if (!target) return;
-    this.buildStructurePanel();
-    const results = target.querySelector('[data-struct-results]');
-    this.info(results, 'Loading structure…');
-    const d = await this.api('columns', {
-      connectionString: this.cs,
-      database: this.database,
-      schema: this.schema,
-      table: this.table,
-    });
-    if (!d.ok) { this.error(results, d.error); return; }
-    this._structColumns = d.columns || [];
-    this.renderStructure();
+    let results = null;
+    if (target) {
+      this.buildStructurePanel();
+      results = target.querySelector('[data-struct-results]');
+      this.info(results, 'Loading structure…');
+    }
+    try {
+      const d = await this.api('columns', {
+        connectionString: this.cs,
+        database: this.database,
+        schema: this.schema,
+        table: this.table,
+      });
+      if (version !== this._structureVersion) return;
+      if (!d.ok) throw new Error(d.error || 'Failed to load column metadata.');
+      this._structColumns = d.columns || [];
+      this.updateForeignKeyIndicators();
+      if (results) this.renderStructure();
+    } catch (e) {
+      if (version !== this._structureVersion) return;
+      const message = (e && e.message) || 'Failed to load column metadata.';
+      if (results) this.error(results, message);
+      const error = this.querySelector('[data-column-error]');
+      if (error) {
+        error.textContent = 'Foreign-key indicators unavailable: ' + message;
+        error.classList.remove('hidden');
+      }
+    }
   }
 
   // Builds the results container once; the per-column filter funnels live in
