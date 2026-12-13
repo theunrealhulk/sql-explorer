@@ -233,6 +233,8 @@ window.SqlScratchTab = {
       runAll.disabled = empty;
       runCurrent.disabled = empty;
       exportBtn.disabled = empty;
+      // Let the hosting db/table view flag its "SQL" tab when there is content.
+      host.dispatchEvent(new CustomEvent('sql-content-change', { bubbles: true, detail: { hasText: !empty } }));
     };
     const view = window.SqlEditor.createEditable(wrap, initialDoc, isDark(), {}, {
       onRunAll: runAllQuery,
@@ -986,11 +988,12 @@ window.SqlScratchTab = {
       const showInput = (th, c) => {
         th.innerHTML = '';
         const inner = document.createElement('span');
-        inner.className = 'inline-flex items-center gap-1 min-w-max';
+        inner.className = 'flex w-full items-center gap-1';
         inner.addEventListener('click', (e) => e.stopPropagation());
         const input = document.createElement('input');
         input.type = 'text';
-        input.className = 'input input-xs input-bordered w-40';
+        input.className = 'input input-xs input-bordered flex-1';
+        input.style.minWidth = '10rem';
         input.placeholder = 'Filter…';
         input.title = 'Contains text, or =, >, <, >=, <= value';
         const current = colFilters[c] || '';
