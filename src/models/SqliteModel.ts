@@ -3,6 +3,8 @@ import {
   TableInfo,
   ColumnInfo,
   PrimaryKeyColumn,
+  ForeignKeyReference,
+  ForeignKeyLookup,
   TableData,
   ObjectCategories,
   RoutineCategories,
@@ -108,6 +110,49 @@ export class SqliteModel {
       return keys.filter(key => !!db.prepare(
         `SELECT 1 FROM ${qid(key.tableName)} WHERE ${qid(key.columnName)} = ? LIMIT 1`
       ).get(typeof value === 'boolean' ? Number(value) : value));
+    } finally {
+      db.close();
+    }
+  }
+
+  static async getForeignKeyReferences(
+    connectionString: string, _database: string, _schema: string, table: string
+  ): Promise<ForeignKeyReference[]> {
+    const db = openDb(connectionString);
+    try {
+      const fks = db.prepare(`PRAGMA foreign_key_list(${qid(table)})`).all() as RawForeignKey[];
+      const grouped = new Map<number, ForeignKeyReference>();
+      for (const fk of fks) {
+        if (!grouped.has(fk.id)) grouped.set(fk.id, {
+          id: String(fk.id), schemaName: 'main', tableName: fk.table, columns: [],
+        });
+        let targetColumn = fk.to;
+        if (!targetColumn) {
+          const targetKeys = (db.prepare(`PRAGMA table_info(${qid(fk.table)})`).all() as RawColumn[])
+            .filter(column => column.pk > 0).sort((a, b) => a.pk - b.pk);
+          if (!targetKeys[fk.seq]) throw new Error(`Foreign-key metadata is incomplete for ${fk.table}.`);
+          targetColumn = targetKeys[fk.seq].name;
+        }
+        grouped.get(fk.id)!.columns[fk.seq] = { sourceColumn: fk.from, targetColumn };
+      }
+      return [...grouped.values()];
+    } finally {
+      db.close();
+    }
+  }
+
+  static async queryForeignKeyRows(
+    connectionString: string, _database: string, lookups: ForeignKeyLookup[], includeRow: boolean
+  ): Promise<(Record<string, unknown> | null)[]> {
+    const db = openDb(connectionString);
+    try {
+      return lookups.map(({ reference, values }) => {
+        const where = reference.columns.map(column => `${qid(column.targetColumn)} = ?`).join(' AND ');
+        const fields = includeRow ? '*' : '1 AS found';
+        const row = db.prepare(`SELECT ${fields} FROM ${qid(reference.tableName)} WHERE ${where} LIMIT 1`)
+          .get(...values.map(value => typeof value === 'boolean' ? Number(value) : value)) as Record<string, unknown> | undefined;
+        return row ?? null;
+      });
     } finally {
       db.close();
     }
@@ -422,6 +467,10 @@ export class SqliteModel {
       const fks = db.prepare(`PRAGMA foreign_key_list(${qid(table)})`).all() as RawForeignKey[];
       const fkCols = new Set(fks.map((f) => f.from));
       const indexes = db.prepare(`PRAGMA index_list(${qid(table)})`).all() as RawIndex[];
+      const primaryColumns = cols.filter(c => c.pk > 0);
+      const rowidKey = primaryColumns.length === 1 &&
+        primaryColumns[0].type.trim().toUpperCase() === 'INTEGER' &&
+        !indexes.some(index => index.origin === 'pk') ? primaryColumns[0].name : null;
       const uniqueCols = new Set<string>();
       for (const idx of indexes) {
         if (idx.unique) {
@@ -435,7 +484,7 @@ export class SqliteModel {
         name: c.name,
         type: c.type || '',
         maxLength: 0,
-        isNullable: c.notnull === 0,
+        isNullable: c.notnull === 0 && c.name !== rowidKey,
         isPrimaryKey: c.pk > 0,
         isForeignKey: fkCols.has(c.name),
         isUnique: uniqueCols.has(c.name) || c.pk > 0,
