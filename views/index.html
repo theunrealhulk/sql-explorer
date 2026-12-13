@@ -2359,6 +2359,7 @@ function saveContext() {
         db: currentDb,
         name: currentTable ? currentTable.name : null,
         kind: kind,
+        schemaName: currentTable ? (currentTable.schemaName || null) : null,
       };
     }
   }
@@ -2407,7 +2408,9 @@ async function applyContext(saved) {
   } else if (saved.kind === 'object') {
     selectObject(saved.db, { name: saved.name });
   } else if (saved.name) {
-    const t = (dbTables[saved.db] || []).find(x => x.name === saved.name) || { name: saved.name, schemaName: 'dbo' };
+    const t = (dbTables[saved.db] || []).find(x => x.name === saved.name &&
+      (!saved.schemaName || x.schemaName === saved.schemaName)) ||
+      { name: saved.name, schemaName: saved.schemaName || 'dbo' };
     selectTable(saved.db, t, true);
   } else {
     selectDb(saved.db);
@@ -2658,6 +2661,31 @@ function openInNewTab(db, tableName) {
   renderTabs();
   connect();                   // rebuilds the sidebar and applies the new tab's context
 }
+
+window.openRelatedTableInTab = function(connectionString, database, schema, tableName, sourceTabId) {
+  const sourceIndex = tabs.findIndex(tab => String(tab.id) === String(sourceTabId) && tab.cs === connectionString);
+  if (sourceIndex === -1) throw new Error('The original table tab is no longer available.');
+  saveContext();
+  const existing = tabs.find(tab => {
+    if (tab.type === 'connection' || tab.cs !== connectionString || !tab.context) return false;
+    const context = tab.context;
+    if (context.kind && context.kind !== 'table') return false;
+    if (context.db !== database || context.name !== tableName) return false;
+    const knownTable = (dbTables[database] || []).find(item => item.name === tableName);
+    const defaultSchema = detectEngine(connectionString).key === 'sqlite' ? 'main' : 'dbo';
+    return (context.schemaName || (knownTable && knownTable.schemaName) || defaultSchema) === schema;
+  });
+  if (existing) {
+    switchTab(existing.id);
+    return;
+  }
+  const tab = {
+    id: ++tabSeq, cs: connectionString, type: null,
+    context: { db: database, name: tableName, kind: 'table', schemaName: schema },
+  };
+  tabs.splice(sourceIndex + 1, 0, tab);
+  switchTab(tab.id);
+};
 
 // --- Quick switcher (Shift+F) ----------------------------------------------
 // Floating search box: matching open tabs first (rendered exactly like the
