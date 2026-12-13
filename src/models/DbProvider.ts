@@ -2,6 +2,8 @@ import {
   TableInfo,
   ColumnInfo,
   PrimaryKeyColumn,
+  ForeignKeyReference,
+  ForeignKeyLookup,
   TableData,
   ObjectCategories,
   RoutineCategories,
@@ -45,6 +47,14 @@ export interface DbProvider {
   ): Promise<ColumnInfo[]>;
 
   listPrimaryKeys(connectionString: string, database: string): Promise<PrimaryKeyColumn[]>;
+
+  getForeignKeyReferences(
+    connectionString: string, database: string, schema: string, table: string
+  ): Promise<ForeignKeyReference[]>;
+
+  queryForeignKeyRows(
+    connectionString: string, database: string, lookups: ForeignKeyLookup[], includeRow: boolean
+  ): Promise<(Record<string, unknown> | null)[]>;
 
   findPrimaryKeyMatches(
     connectionString: string,
