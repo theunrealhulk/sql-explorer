@@ -46,6 +46,19 @@ function clearTabRelState(prefix) {
   persistRelState();
 }
 
+function snapshotTabRelState(prefix) {
+  return [...DB_REL_STATE].filter(([key]) => key.startsWith(prefix)).map(([key, state]) => [key, {
+    expanded: new Set(state.expanded),
+    search: state.search,
+    transform: state.transform ? { ...state.transform } : null,
+  }]);
+}
+
+function restoreTabRelState(entries) {
+  entries.forEach(([key, state]) => DB_REL_STATE.set(key, state));
+  persistRelState();
+}
+
 class DbDetails extends HTMLElement {
   constructor() {
     super();
@@ -58,6 +71,17 @@ class DbDetails extends HTMLElement {
     this._uid = 'db-' + Math.random().toString(36).slice(2);
     this._relLoaded = false;
     this._search = '';
+    this._viewsLoaded = false;
+    this._views = [];
+    this._viewList = { page: 1, pageSize: 20, sortKey: 'name', sortDir: 'ASC', name: '', column: '' };
+  }
+
+  // true/false once the database's object counts are known, otherwise null.
+  hasViews() {
+    const counts = typeof dbCounts !== 'undefined' && dbCounts[this.database];
+    if (counts) return (counts.Views || 0) > 0;
+    const stat = typeof dbStats !== 'undefined' && dbStats.find(s => s.name === this.database);
+    return stat ? (stat.views || 0) > 0 : null;
   }
 
   get cs() { return this.getAttribute('cs') || ''; }
@@ -138,8 +162,8 @@ class DbDetails extends HTMLElement {
   renderShell() {
     const panel = 'tab-content bg-base-100 border-base-300 p-4';
     const saved = localStorage.getItem(this.storeKey('db-tab')) || 'Tables';
-    const tabs = ['Tables', 'Relations', 'SQL'];
-    const active = tabs.includes(saved) ? saved : 'Tables';
+    const tabs = ['Tables', 'Views', 'Relations', 'SQL'];
+    const active = tabs.includes(saved) && !(saved === 'Views' && this.hasViews() === false) ? saved : 'Tables';
     const tab = (label, panelName, body) =>
       '<input type="radio" name="' + this._uid + '" role="tab" class="tab" aria-label="' + label + '"' +
         (label === active ? ' checked' : '') + ' />' +
@@ -147,6 +171,7 @@ class DbDetails extends HTMLElement {
     this.innerHTML =
       '<div role="tablist" class="tabs tabs-lift">' +
         tab('Tables', 'tables', '') +
+        tab('Views', 'views', '') +
         tab('Relations', 'relations', '') +
         tab('SQL', 'sql', '') +
       '</div>';
@@ -155,11 +180,13 @@ class DbDetails extends HTMLElement {
         if (!input.checked) return;
         const label = input.getAttribute('aria-label');
         localStorage.setItem(this.storeKey('db-tab'), label);
+        if (label === 'Views' && !this._viewsLoaded) this.loadViews();
         if (label === 'Relations' && !this._relLoaded) this.loadRelations();
         if (label === 'SQL') this.loadSqlTab();
         requestAnimationFrame(() => window.pinScrollAreas(this));
       });
     });
+    if (active === 'Views') this.loadViews();
     if (active === 'SQL') this.loadSqlTab();
     this.initSqlIndicator({ cs: this.cs, database: this.database, tabId: this.tabId });
     if (window.updateCrumbActions) window.updateCrumbActions();
@@ -172,7 +199,11 @@ class DbDetails extends HTMLElement {
     if (!input) return;
     let saved = '';
     try {
-      if (window.SqlScratchTab) saved = localStorage.getItem(window.SqlScratchTab._storageKey(opts)) || '';
+      if (window.SqlScratchTab) {
+        const key = window.SqlScratchTab._storageKey(opts);
+        const draft = window.SqlScratchTab.getDraft(key);
+        saved = draft !== undefined ? draft : localStorage.getItem(key) || '';
+      }
     } catch (_) { /* ignore */ }
     input.classList.toggle('has-sql', !!saved.trim());
     if (this._sqlIndicatorBound) return;
@@ -192,9 +223,9 @@ class DbDetails extends HTMLElement {
   // buttons) can drive tab switching.
   get tabController() {
     const self = this;
-    const tabs = ['Tables', 'Relations', 'SQL'];
+    const tabs = ['Tables', 'Views', 'Relations', 'SQL'];
     return {
-      tabs: () => tabs,
+      tabs: () => tabs.filter(label => label !== 'Views' || self.hasViews()),
       activeTab: () => {
         const checked = self.querySelector('input[role="tab"]:checked');
         return checked ? checked.getAttribute('aria-label') : tabs[0];
@@ -607,7 +638,7 @@ class DbDetails extends HTMLElement {
     else this.renderHeaderLabel(th, col);
   }
 
-  pagination(d, totalPages) {
+  pagination(d, totalPages, list = { noun: 'tables', state: this, reload: () => this.loadTables() }) {
     const bar = document.createElement('div');
     bar.className = 'mt-3 flex items-center justify-between gap-2 flex-wrap';
 
@@ -621,47 +652,200 @@ class DbDetails extends HTMLElement {
     prev.className = 'btn btn-sm join-item';
     prev.textContent = 'Prev';
     prev.disabled = d.page <= 1;
-    prev.addEventListener('click', () => { this.page = d.page - 1; this.loadTables(); });
+    prev.addEventListener('click', () => { list.state.page = d.page - 1; list.reload(); });
 
     const next = document.createElement('button');
     next.className = 'btn btn-sm join-item';
     next.textContent = 'Next';
     next.disabled = d.page >= totalPages;
-    next.addEventListener('click', () => { this.page = d.page + 1; this.loadTables(); });
+    next.addEventListener('click', () => { list.state.page = d.page + 1; list.reload(); });
 
     join.appendChild(prev);
     join.appendChild(next);
 
     const info = document.createElement('span');
     info.className = 'text-sm text-base-content/60';
-    info.textContent = 'Page ' + d.page + ' of ' + totalPages + ' — ' + d.total.toLocaleString() + ' tables';
+    info.textContent = 'Page ' + d.page + ' of ' + totalPages + ' — ' +     d.total.toLocaleString() + ' ' + list.noun;
 
     left.appendChild(join);
     left.appendChild(info);
 
     bar.appendChild(left);
-    bar.appendChild(this.pageSizeSelector());
+        bar.appendChild(this.pageSizeSelector(list));
     return bar;
   }
 
   // Page-size buttons (opposite side of pagination).
-  pageSizeSelector() {
+  pageSizeSelector(list) {
     const group = document.createElement('div');
     group.className = 'join';
     [20, 50, 100, 200, 500].forEach(size => {
       const btn = document.createElement('button');
       btn.type = 'button';
-      btn.className = 'btn btn-sm join-item' + (this.pageSize === size ? ' btn-active btn-primary' : '');
+      btn.className = 'btn btn-sm join-item' + (list.state.pageSize === size ? ' btn-active btn-primary' : '');
       btn.textContent = String(size);
       btn.addEventListener('click', () => {
-        if (this.pageSize === size) return;
-        this.pageSize = size;
-        this.page = 1;
-        this.loadTables();
+        if (list.state.pageSize === size) return;
+        list.state.pageSize = size;
+        list.state.page = 1;
+        list.reload();
       });
       group.appendChild(btn);
     });
     return group;
+  }
+
+  // ---- Views tab ---------------------------------------------------------
+  // The whole view list arrives at once, so search, sort and paging run here.
+  async loadViews() {
+    const panel = this.panel('views');
+    if (!panel) return;
+    this._viewsLoaded = true;
+    this.info(panel, 'Loading views…');
+    const db = this.database;
+    const d = await loadDbObjects(db);
+    if (!d.ok) { this._viewsLoaded = false; this.error(panel, d.error); return; }
+    this._views = dbViews[db] || [];
+    this.buildViewsPanel(panel);
+  }
+
+  // Fills in missing row counts (null) for the given views, then redraws.
+  async loadViewRowCounts(views) {
+    const wanted = views.filter(v => v.rowCount == null && !v.counting && !v.countFailed);
+    if (!wanted.length) return;
+    wanted.forEach(v => { v.counting = true; });
+    let d;
+    try {
+      d = await this.api('view-row-counts', {
+        connectionString: this.cs,
+        database: this.database,
+        views: wanted.map(v => ({ schemaName: v.schemaName, name: v.name })),
+      });
+    } catch (_) { d = { ok: false }; }
+    wanted.forEach((v, i) => {
+      v.counting = false;
+      if (d.ok) v.rowCount = d.counts[i];
+      else v.countFailed = true;
+    });
+    if (this.isConnected) this.renderViews();
+  }
+
+  buildViewsPanel(panel) {
+    const list = this._viewList;
+    panel.innerHTML = '';
+    const bar = document.createElement('div');
+    bar.className = 'mb-3 flex flex-wrap items-center gap-3';
+    const search = (placeholder, onInput) => {
+      const input = document.createElement('input');
+      input.type = 'search';
+      input.className = 'input input-bordered input-lg grow';
+      input.placeholder = placeholder;
+      input.addEventListener('input', () => onInput(input.value.trim().toLowerCase()));
+      bar.appendChild(input);
+    };
+    search('Find views by name…', value => {
+      list.name = value;
+      list.page = 1;
+      this.renderViews();
+    });
+    search('Find views containing a column named…', async value => {
+      list.column = value;
+      list.page = 1;
+      if (value && !this._viewSchema) {
+        const d = await this.api('schema', { connectionString: this.cs, database: this.database });
+        if (!d.ok) { this.error(panel.querySelector('[data-view-results]'), d.error); return; }
+        this._viewSchema = d.schema;
+      }
+      this.renderViews();
+    });
+    const results = document.createElement('div');
+    results.setAttribute('data-view-results', '');
+    results.setAttribute('data-pin', '');
+    results.style.cssText = 'display:flex;flex-direction:column;min-height:0;';
+    panel.append(bar, results);
+    this.renderViews();
+  }
+
+  renderViews() {
+    const target = this.querySelector('[data-view-results]');
+    if (!target) return;
+    const list = this._viewList;
+    let rows = this._views.filter(v => v.name.toLowerCase().includes(list.name));
+    if (list.column) {
+      if (!this._viewSchema) return;
+      rows = rows.map(v => ({
+        ...v,
+        matchedColumns: (this._viewSchema[v.schemaName + '.' + v.name] || [])
+          .filter(c => c.toLowerCase().includes(list.column)).join(', '),
+      })).filter(v => v.matchedColumns);
+    }
+    if (!rows.length) { this.info(target, this._views.length ? 'No matching views.' : 'No views.'); return; }
+
+    const direction = list.sortDir === 'ASC' ? 1 : -1;
+    rows = rows.slice().sort((a, b) => direction * (list.sortKey === 'name'
+      ? a.name.localeCompare(b.name) : (a[list.sortKey] || 0) - (b[list.sortKey] || 0)));
+    const totalPages = Math.ceil(rows.length / list.pageSize);
+    list.page = Math.min(list.page, totalPages);
+
+    target.innerHTML = '';
+    const wrap = document.createElement('div');
+    wrap.className = 'overflow-auto min-h-0 flex-1';
+    const table = document.createElement('table');
+    table.className = 'table table-zebra table-sm';
+    const head = table.createTHead();
+    head.className = 'sticky top-0 z-10 bg-base-100';
+    const headRow = head.insertRow();
+    [['name', 'View name'], ['fieldCount', 'Fields'], ['rowCount', 'Rows']].forEach(([key, label]) => {
+      const th = document.createElement('th');
+      th.className = 'cursor-pointer select-none font-bold hover:text-primary';
+      th.title = 'Sort by ' + label;
+      th.textContent = label + (list.sortKey === key ? (list.sortDir === 'ASC' ? ' \u25B2' : ' \u25BC') : '');
+      th.addEventListener('click', () => {
+        list.sortDir = list.sortKey === key && list.sortDir === 'ASC' ? 'DESC' : 'ASC';
+        list.sortKey = key;
+        list.page = 1;
+        this.renderViews();
+      });
+      headRow.appendChild(th);
+      if (key === 'name' && list.column) {
+        const matches = document.createElement('th');
+        matches.className = 'text-info';
+        matches.textContent = 'Matched columns';
+        headRow.appendChild(matches);
+      }
+    });
+    const body = table.createTBody();
+    const pageRows = rows.slice((list.page - 1) * list.pageSize, list.page * list.pageSize);
+    pageRows.forEach(v => {
+      const tr = body.insertRow();
+      const link = document.createElement('a');
+      link.href = '#';
+      link.className = 'font-bold link link-hover';
+      link.textContent = v.name;
+      link.addEventListener('click', (e) => {
+        e.preventDefault();
+        if (typeof selectView === 'function') selectView(this.database, v);
+      });
+      tr.insertCell().appendChild(link);
+      if (list.column) {
+        const matches = tr.insertCell();
+        matches.className = 'text-info font-bold';
+        matches.textContent = v.matchedColumns;
+      }
+      tr.insertCell().textContent = v.fieldCount || 0;
+      tr.insertCell().textContent = v.rowCount != null ? v.rowCount.toLocaleString()
+        : v.countFailed ? '\u2014' : '\u2026';
+    });
+    wrap.appendChild(table);
+    const pager = this.pagination({ page: list.page, total: rows.length }, totalPages,
+      { noun: 'views', state: list, reload: () => this.renderViews() });
+    pager.classList.add('shrink-0');
+    target.append(wrap, pager);
+    window.pinScrollAreas(this);
+    // Count only what is on screen; sorting by rows needs every count.
+    const needed = list.sortKey === 'rowCount' ? rows : pageRows;
+    this.loadViewRowCounts(needed.map(row =>
+      this._views.find(v => v.schemaName === row.schemaName && v.name === row.name)));
   }
 
   // ---- Relations tab -----------------------------------------------------
