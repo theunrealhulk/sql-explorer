@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html data-theme="light">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>SQL Explorer</title>
-<link href="/output.css" rel="stylesheet"><link href="/vendor/jsoneditor/jsoneditor.min.css" rel="stylesheet"><script src="/vendor/lucide/lucide.min.js"></script><script src="/vendor/d3/d3.min.js"></script><script src="/vendor/jsoneditor/jsoneditor.min.js"></script><script src="/table-details.js" defer></script><script src="/db-details.js" defer></script><script src="/view-details.js" defer></script><script src="/vendor/codemirror/codemirror.js" defer></script><script src="/sql-tab.js" defer></script>
+<link href="/output.css" rel="stylesheet"><link href="/vendor/jsoneditor/jsoneditor.min.css" rel="stylesheet"><script src="/vendor/lucide/lucide.min.js"></script><script src="/vendor/d3/d3.min.js"></script><script src="/vendor/jsoneditor/jsoneditor.min.js"></script><script src="/table-details.js" defer></script><script src="/db-details.js" defer></script><script src="/view-details.js" defer></script><script src="/vendor/codemirror/codemirror.js" defer></script><script src="/sql-tab.js" defer></script><script src="/value-search.js" defer></script>
 <style>
 /* Animated glowing border shown around a results table while any column/search
    filter is active. Applied by table-details, db-details and sql-tab. */
@@ -133,7 +133,7 @@ html[data-theme="dark"] .jsoneditor-value.jsoneditor-boolean { color: #fb923c; }
 html[data-theme="dark"] .jsoneditor-value.jsoneditor-null { color: #60a5fa; }
 html[data-theme="dark"] .jsoneditor-value.jsoneditor-invalid { color: #e5e7eb; }
 
-/* Subtle dashed separators (sidebar resizer + editor/results splitter). */
+/* Subtle dashed separators (editor/results splitter). */
 :root { --sep-color: rgba(0, 0, 0, 0.3); }
 html[data-theme="dark"] { --sep-color: rgba(255, 255, 255, 0.28); }
 .dashed-sep-v {
@@ -176,21 +176,19 @@ html[data-theme="dark"] .json-null { color: #d2a8ff; }
 </style>
 </head>
 <body class="bg-base-200 min-h-screen">
-  <div class="drawer lg:drawer-open">
-    <input id="explorer-drawer" type="checkbox" class="drawer-toggle" />
-
-    <!-- Main content -->
-    <div class="drawer-content flex flex-col">
+  <div class="flex flex-col">
       <div class="navbar bg-base-100 border-b border-base-300">
-        <div class="flex-none lg:hidden">
-          <label for="explorer-drawer" aria-label="open sidebar" class="btn btn-square btn-ghost">
-            <svg xmlns="http://www.w3.org/2000/svg" class="size-6" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 12h16M4 18h16" /></svg>
-          </label>
-        </div>
         <div class="flex-1 flex items-center gap-2 px-2">
           <span class="text-lg font-bold flex items-center gap-2"><img id="engine-logo" src="/assets/microsoft-sql-server-logo-svgrepo-com.svg" alt="" class="size-5" /><span id="engine-title">SQL Server</span></span>
           <div id="db-tabs" class="flex items-center gap-1"></div>
         </div>
+        <button id="quick-search-btn" type="button" aria-label="Search tabs, databases and tables" title="Search (Shift+F)" class="btn btn-ghost gap-1" onclick="openQuickSwitcher()">
+          <span id="open-tab-count" class="text-sm" aria-hidden="true"></span>
+          <i data-lucide="search" class="size-5"></i>
+        </button>
+        <button id="new-connection-btn" type="button" aria-label="New connection" title="New connection" class="btn btn-ghost btn-circle" onclick="newConnectionTab()">
+          <i data-lucide="unplug" class="size-5"></i>
+        </button>
         <label class="swap swap-rotate btn btn-ghost btn-circle">
           <input id="theme-toggle" type="checkbox" class="theme-controller" value="dark" />
           <i data-lucide="sun" class="swap-off size-5"></i>
@@ -215,32 +213,9 @@ html[data-theme="dark"] .json-null { color: #d2a8ff; }
           <div id="crumb-actions" class="flex items-center gap-2"></div>
         </div>
         <div id="status"></div>
-        <p id="placeholder" class="text-base-content/60">Connect and pick databases and objects from the explorer on the side.</p>
+        <p id="placeholder" class="text-base-content/60">Connect to a server and pick a database.</p>
         <div id="detail"></div>
       </main>
-    </div>
-
-    <!-- Sidebar: server explorer -->
-    <div class="drawer-side">
-      <label for="explorer-drawer" aria-label="close sidebar" class="drawer-overlay"></label>
-      <aside id="sidebar" class="relative min-h-full w-80 space-y-4 border-r border-base-300 bg-base-100 p-4">
-        <h2 id="sidebar-header" class="text-lg font-bold flex items-center gap-2 cursor-pointer select-none" title="Toggle sidebar"><i data-lucide="server" class="size-5"></i><span class="sidebar-label">Server</span></h2>
-        <div class="sidebar-conn space-y-2">
-          <label class="label" for="cs">Connection string</label>
-          <input id="cs" class="input input-sm w-full" placeholder="Server=...;Database=master;User Id=...;Password=...;Encrypt=true;TrustServerCertificate=true">
-          <button onclick="connect()" class="btn btn-primary btn-sm btn-block"><i data-lucide="plug" class="size-4"></i>Connect</button>
-        </div>
-        <div id="tree-search-box" class="sidebar-search hidden space-y-2">
-          <label class="input input-sm flex items-center gap-2 w-full">
-            <i data-lucide="search" class="size-4 opacity-60"></i>
-            <input id="tree-search" type="search" class="grow" placeholder="Search tables in all databases">
-          </label>
-          <div id="tree-search-results" class="space-y-2"></div>
-        </div>
-        <div id="tree" class="space-y-2"></div>
-        <div id="sidebar-resizer" class="dashed-sep-v absolute top-0 right-0 z-10 h-full w-1.5 cursor-col-resize"></div>
-      </aside>
-    </div>
   </div>
 
   <!-- Settings modal -->
@@ -300,12 +275,12 @@ let CS = '';
 let currentDb = null;      // last selected database
 let currentTable = null;   // last selected table object { name, fieldCount, fkCount }
 let totalDbs = 0;          // number of databases on the server
+let databases = [];        // database names on the server
 let dbCounts = {};         // db name -> { category: count }
 let dbTables = {};         // db name -> Tables[] (for cross-linking)
 let dbViews = {};          // db name -> Views[]
 
 // Lucide icon helpers
-const CAT_ICONS = { 'Tables': 'table', 'Views': 'eye', 'Stored Procedures': 'terminal', 'Functions': 'braces', 'Triggers': 'zap' };
 function icon(name, cls) {
   const i = document.createElement('i');
   i.setAttribute('data-lucide', name);
@@ -329,7 +304,7 @@ window.addEventListener('resize', () => window.pinScrollAreas());
 
 // Builds a small ghost icon button that copies `text` to the clipboard when
 // clicked, briefly swapping to a check icon for feedback.
-window.makeCopyButton = function (text, title) {
+window.makeCopyButton = function (text, title, onCopied) {
   const btn = document.createElement('button');
   btn.type = 'button';
   btn.className = 'btn btn-ghost btn-xs btn-square';
@@ -337,8 +312,12 @@ window.makeCopyButton = function (text, title) {
   btn.innerHTML = '<i data-lucide="copy" class="size-3"></i>';
   btn.addEventListener('click', async (e) => {
     e.stopPropagation();
-    try { await navigator.clipboard.writeText(String(text)); } catch (err) { /* clipboard unavailable */ }
-    btn.innerHTML = '<i data-lucide="check" class="size-3 text-success"></i>';
+    let copied = true;
+    try { await navigator.clipboard.writeText(String(typeof text === 'function' ? text() : text)); }
+    catch (err) { copied = false; }
+    if (copied && onCopied) onCopied();
+    btn.innerHTML = copied ? '<i data-lucide="check" class="size-3 text-success"></i>'
+      : '<i data-lucide="x" class="size-3 text-error"></i>';
     if (window.lucide) window.lucide.createIcons({ root: btn });
     setTimeout(() => {
       btn.innerHTML = '<i data-lucide="copy" class="size-3"></i>';
@@ -347,6 +326,31 @@ window.makeCopyButton = function (text, title) {
   });
   return btn;
 };
+
+let toastTimer = null;
+function showToast(message) {
+  let toast = document.getElementById('app-toast');
+  if (!toast) {
+    toast = document.createElement('div');
+    toast.id = 'app-toast';
+    toast.setAttribute('role', 'status');
+    toast.style.cssText = 'position:fixed;top:1rem;left:50%;transform:translateX(-50%);z-index:1100;width:max-content;max-width:90vw;pointer-events:none;';
+    document.body.appendChild(toast);
+  }
+  const alertBox = document.createElement('div');
+  alertBox.className = 'alert alert-success shadow-lg font-bold';
+  alertBox.textContent = message;
+  toast.replaceChildren(alertBox);
+  const offset = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? '0' : 'calc(-100% - 1rem)';
+  const hidden = { opacity: 0, transform: 'translateY(' + offset + ')' };
+  const shown = { opacity: 1, transform: 'translateY(0)' };
+  alertBox.animate([hidden, shown], { duration: 300, easing: 'ease-out' });
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    alertBox.animate([shown, hidden], { duration: 300, easing: 'ease-in', fill: 'forwards' })
+      .onfinish = () => alertBox.remove();
+  }, 2500);
+}
 
 // Enables the crosshair hover on a data table (row + current cell highlight,
 // handled entirely by the .crosshair-table CSS rules).
@@ -387,6 +391,10 @@ function renderCrumbs() {
 let tabs = [];             // [{ id, cs, context: { db, name, kind } | null, type }]
 let activeTabId = null;
 let tabSeq = 0;
+let tabVisitSeq = 0;
+let lastClosedTab = null;
+let closeUndoTimer = null;
+const CLOSE_UNDO_MS = 10000;
 
 // Saved UI state (active sub-tab, view modes, filters, SQL, relations) is scoped per top-level tab.
 window.tabKey = (tabId, key) => 'tab:' + tabId + ':' + key;
@@ -436,10 +444,15 @@ window.tabKey = (tabId, key) => 'tab:' + tabId + ':' + key;
 function clearTabState(id) {
   const prefix = window.tabKey(id, '');
   Object.keys(localStorage).filter(k => k.startsWith(prefix)).forEach(k => localStorage.removeItem(k));
+  if (window.SqlScratchTab) window.SqlScratchTab.takeDrafts(prefix);
   if (typeof clearTabRelState === 'function') clearTabRelState(prefix);
 }
 
 function activeTab() { return tabs.find(t => t.id === activeTabId) || null; }
+function markActiveTabVisited() {
+  const tab = activeTab();
+  if (tab) tab.lastVisited = ++tabVisitSeq;
+}
 // Connection string of the active tab (empty string when none).
 function activeCs() { const t = activeTab(); return (t && t.cs) || ''; }
 
@@ -454,7 +467,8 @@ function loadTabs() {
     tabs = [];
     saved.profiles.forEach(p => {
       (p.tabs || []).forEach(t => {
-        tabs.push({ id: t.id, cs: t.cs || '', context: t.context || null, type: t.type || null });
+        tabs.push({ id: t.id, cs: t.cs || '', context: t.context || null, type: t.type || null,
+          lastVisited: Number.isSafeInteger(t.lastVisited) && t.lastVisited > 0 ? t.lastVisited : 0 });
       });
     });
     if (!tabs.length) tabs = [{ id: 1, cs: '', context: null, type: null }];
@@ -500,7 +514,7 @@ function saveTabs() {
     tabs.forEach(t => {
       const engineKey = t.cs ? detectEngine(t.cs).key : 'new';
       if (!profileMap[engineKey]) { profileMap[engineKey] = []; order.push(engineKey); }
-      profileMap[engineKey].push({ id: t.id, cs: t.cs || '', context: t.context, type: t.type || null });
+      profileMap[engineKey].push({ id: t.id, cs: t.cs || '', context: t.context, type: t.type || null, lastVisited: t.lastVisited || 0 });
     });
     const profiles = order.map(engine => ({ engine, tabs: profileMap[engine] }));
     // Persist the flat left-to-right tab order separately so it survives the
@@ -562,11 +576,16 @@ function tabHasSql(tab, isActive) {
     if (input) return input.classList.contains('has-sql');
   }
   try {
-    if (!name) return !!(localStorage.getItem(window.tabKey(tab.id, 'sql-tab:' + db + ':db')) || '').trim();
+    const textFor = key => {
+      const draft = window.SqlScratchTab ? window.SqlScratchTab.getDraft(key) : undefined;
+      return draft !== undefined ? draft : localStorage.getItem(key) || '';
+    };
+    if (!name) return !!textFor(window.tabKey(tab.id, 'sql-tab:' + db + ':db')).trim();
     const prefix = window.tabKey(tab.id, 'sql-tab:' + db + ':t:');
-    for (let i = 0; i < localStorage.length; i++) {
-      const k = localStorage.key(i);
-      if (k && k.startsWith(prefix) && k.endsWith('.' + name) && (localStorage.getItem(k) || '').trim()) return true;
+    const keys = new Set(Object.keys(localStorage));
+    if (window.SqlScratchTab) window.SqlScratchTab.draftKeys(prefix).forEach(key => keys.add(key));
+    for (const k of keys) {
+      if (k.startsWith(prefix) && k.endsWith('.' + name) && textFor(k).trim()) return true;
     }
   } catch (e) { /* ignore */ }
   return false;
@@ -590,6 +609,11 @@ function tabSelection(tab, isActive) {
 function renderTabs() {
   const bar = document.getElementById('db-tabs');
   if (!bar) return;
+  document.getElementById('open-tab-count').textContent = tabs.length;
+  const copyCs = document.getElementById('copy-cs-btn');
+  if (copyCs) copyCs.disabled = !activeCs();
+  document.getElementById('quick-search-btn').setAttribute('aria-label',
+    'Search tabs, databases and tables (' + tabs.length + ' open ' + (tabs.length === 1 ? 'tab' : 'tabs') + ')');
   bar.innerHTML = '';
   // Number tabs that show the same table of the same database (and connection)
   // in tab order, e.g. "1 - tdAddresses", "2 - tdAddresses".
@@ -610,6 +634,8 @@ function renderTabs() {
     if (isActive) {
       btn.style.backgroundColor = 'transparent';
       btn.style.borderColor = color;
+    } else {
+      btn.style.display = 'none';
     }
     const label = document.createElement('span');
     label.className = 'inline-flex items-center gap-1';
@@ -718,12 +744,13 @@ function renderTabs() {
   add.appendChild(icon('plus'));
   add.addEventListener('click', newTab);
   bar.appendChild(add);
-  const connectBtn = document.createElement('button');
-  connectBtn.className = 'btn btn-sm btn-ghost btn-square';
-  connectBtn.title = 'New connection';
-  connectBtn.appendChild(icon('unplug'));
-  connectBtn.addEventListener('click', newConnectionTab);
-  bar.appendChild(connectBtn);
+  const find = document.createElement('button');
+  find.className = 'btn btn-sm btn-ghost btn-square';
+  find.title = 'Search values in databases';
+  find.setAttribute('aria-label', find.title);
+  find.appendChild(icon('file-search-corner'));
+  find.addEventListener('click', () => window.openValueSearch());
+  bar.appendChild(find);
   // Match the main content border to the active tab's color.
   const main = document.getElementById('main-content');
   if (main) main.style.borderColor = tabColor(activeTabId);
@@ -734,43 +761,44 @@ function switchTab(id) {
   if (id === activeTabId) return;
   saveContext();               // capture the current selection into its tab
   activeTabId = id;
+  markActiveTabVisited();
   navHistory = []; navIndex = -1; updateNavButtons();
   const tab = activeTab();
   // Each tab carries its own engine/connection: switch the active connection
-  // string, rebrand the header, and reconnect so the sidebar and content match
-  // the tab's engine.
+  // string, rebrand the header, and reconnect so the content matches the tab's
+  // engine.
   CS = (tab && tab.cs) || '';
-  const csInput = document.getElementById('cs');
-  if (csInput) csInput.value = CS;
   updateEngineBranding(CS);
   renderTabs();
+  saveTabs();
   if (CS && (!tab || tab.type !== 'connection')) {
-    connect();                 // rebuilds tree + applies this tab's context
-  } else {
-    applyContext(tab ? tab.context : null);
-    saveTabs();
+    return connect();          // reconnects + applies this tab's context
   }
+  return applyContext(tab ? tab.context : null);
 }
 
 function newTab() {
-  saveContext();
   // A plain new tab inherits the active tab's engine/connection.
   const inheritedCs = activeCs();
+  if (!inheritedCs) {
+    newConnectionTab();
+    return;
+  }
+  saveContext();
   const tab = { id: ++tabSeq, cs: inheritedCs, context: null, type: null };
   tabs.push(tab);
   activeTabId = tab.id;
+  markActiveTabVisited();
   navHistory = []; navIndex = -1; updateNavButtons();
-  // Carry over the active engine so the header logo/text and sidebar match.
+  // Carry over the active engine so the header logo/text matches.
   CS = inheritedCs;
-  const csInput = document.getElementById('cs');
-  if (csInput) csInput.value = CS;
   updateEngineBranding(CS);
   renderTabs();
+  saveTabs();
   if (CS) {
-    connect();                 // rebuild tree/sidebar for the inherited engine
+    connect();                 // reconnect for the inherited engine
   } else {
     applyContext(null);        // no engine yet: start at the server view
-    saveTabs();
   }
 }
 
@@ -780,9 +808,8 @@ function newConnectionTab() {
   const tab = { id: ++tabSeq, cs: '', context: null, type: 'connection' };
   tabs.push(tab);
   activeTabId = tab.id;
+  markActiveTabVisited();
   CS = '';
-  const csInput = document.getElementById('cs');
-  if (csInput) csInput.value = '';
   navHistory = []; navIndex = -1; updateNavButtons();
   renderTabs();
   applyContext(null);
@@ -793,16 +820,37 @@ function closeTab(id) {
   if (tabs.length <= 1) return;   // never close the last remaining tab
   const idx = tabs.findIndex(t => t.id === id);
   if (idx === -1) return;
+  const prefix = window.tabKey(id, '');
+  const tabButton = document.querySelector('#db-tabs button[data-tab-id="' + id + '"]');
+  const tabLabel = tabButton && tabButton.firstElementChild;
+  const selection = tabSelection(tabs[idx], id === activeTabId);
+  const name = tabLabel ? tabLabel.textContent.trim() :
+    tabs[idx].type === 'connection' ? 'New connection' : selection.name || selection.db || 'Server';
+  const state = Object.keys(localStorage).filter(k => k.startsWith(prefix)).map(k => [k, localStorage.getItem(k)]);
+  const drafts = window.SqlScratchTab ? window.SqlScratchTab.takeDrafts(prefix) : [];
+  drafts.forEach(draft => {
+    draft.persisted = !window.saveEnabled || window.saveEnabled(draft.saveId);
+    if (!draft.persisted) return;
+    const entry = state.find(([key]) => key === draft.key);
+    if (entry) entry[1] = draft.text;
+    else state.push([draft.key, draft.text]);
+  });
+  lastClosedTab = {
+    tab: tabs[idx], index: idx, name, state, drafts, expiresAt: performance.now() + CLOSE_UNDO_MS,
+    relations: typeof snapshotTabRelState === 'function' ? snapshotTabRelState(prefix) : [],
+  };
+  clearTimeout(closeUndoTimer);
+  closeUndoTimer = setTimeout(expireClosedTab, CLOSE_UNDO_MS);
   tabs.splice(idx, 1);
   clearTabState(id);
   if (activeTabId === id) {
-    const next = tabs[idx] || tabs[idx - 1] || tabs[0];
+    const next = tabs.reduce((latest, tab) =>
+      (tab.lastVisited || 0) > (latest.lastVisited || 0) ? tab : latest);
     activeTabId = next.id;
+    markActiveTabVisited();
     navHistory = []; navIndex = -1; updateNavButtons();
     // Adopt the newly-active tab's engine/connection.
     CS = (next && next.cs) || '';
-    const csInput = document.getElementById('cs');
-    if (csInput) csInput.value = CS;
     updateEngineBranding(CS);
     renderTabs();
     if (CS && next.type !== 'connection') {
@@ -816,8 +864,44 @@ function closeTab(id) {
   saveTabs();
 }
 
+function expireClosedTab() {
+  clearTimeout(closeUndoTimer);
+  closeUndoTimer = null;
+  lastClosedTab = null;
+  if (quickSwitcher && quickSwitcher.refresh) quickSwitcher.refresh();
+}
+
+function reopenLastClosedTab() {
+  if (!lastClosedTab) return;
+  if (performance.now() >= lastClosedTab.expiresAt) {
+    expireClosedTab();
+    return;
+  }
+  const closed = lastClosedTab;
+  try {
+    closed.state.forEach(([key, value]) => localStorage.setItem(key, value));
+  } catch (e) {
+    alert('Could not restore the closed tab state: ' + e.message);
+    return;
+  }
+  if (window.SqlScratchTab) window.SqlScratchTab.restoreDrafts(closed.drafts);
+  if (typeof restoreTabRelState === 'function') restoreTabRelState(closed.relations);
+  tabs.splice(Math.min(closed.index, tabs.length), 0, closed.tab);
+  clearTimeout(closeUndoTimer);
+  closeUndoTimer = null;
+  lastClosedTab = null;
+  const popup = quickSwitcher;
+  const switching = switchTab(closed.tab.id);
+  if (popup) {
+    popup.refreshAfterUndo();
+    Promise.resolve(switching).then(() => {
+      if (quickSwitcher === popup) popup.refresh();
+    }, error => console.error('Failed to restore tab:', error));
+  }
+}
+
 function selectServer() {
-  currentDb = null; currentTable = null; renderCrumbs(); renderInfo(); clearTableDetails(); highlightDb(null);
+  currentDb = null; currentTable = null; renderCrumbs(); renderInfo(); clearTableDetails();
   renderServerHome();
   saveContext();
 }
@@ -889,7 +973,7 @@ function renderInfo() {
 // active one is highlighted. When no tabbed component is present the row is
 // cleared.
 const CRUMB_TAB_ICONS = {
-  Data: 'table', Tables: 'table', Structure: 'list-tree',
+  Data: 'table', Tables: 'table', Views: 'view', Structure: 'list-tree',
   Relations: 'folder-tree', SQL: 'scroll-text', Query: 'scroll-text',
 };
 
@@ -930,7 +1014,7 @@ function updateCrumbActions() {
   if (comp.tagName === 'DB-DETAILS' && currentDb) {
     const counts = dbCounts[currentDb] || {};
     // Foreign-key relations may be known from the loaded table list or, when the
-    // sidebar node hasn't been expanded yet, from the per-database stats.
+    // objects haven't loaded yet, from the per-database stats.
     const fkFromTables = (dbTables[currentDb] || []).reduce((sum, t) => sum + (t.fkCount || 0), 0);
     const statEntry = dbStats.find(s => s.name === currentDb);
     const fkFromStats = statEntry ? (statEntry.relations || 0) : 0;
@@ -944,7 +1028,9 @@ function updateCrumbActions() {
     const hasFk = (currentTable.fkCount || 0) > 0;
     const hasReferencedBy = (currentTable.referencedByCount || 0) > 0;
     if (!hasFk && !hasReferencedBy) disabled.add('Relations');
-    if (currentTable.rowCount != null && Number(currentTable.rowCount) === 0) disabled.add('Data');
+    // The component removes its Data tab once it finds the table is empty.
+    if (!comp.querySelector('input[data-tab="Data"]') ||
+        (currentTable.rowCount != null && Number(currentTable.rowCount) === 0)) disabled.add('Data');
   }
 
   tabs.forEach(label => {
@@ -976,40 +1062,54 @@ function updateCrumbActions() {
   if (window.lucide) window.lucide.createIcons({ root: host });
 }
 
-function selectDb(db) {
-  currentDb = db; currentTable = null; renderCrumbs(); renderInfo(); showDbDetails(db); highlightDb(db);
+function selectDb(db, keepTab) {
+  currentDb = db; currentTable = null; renderCrumbs(); renderInfo(); showDbDetails(db, keepTab);
   pushHistory(db, null);
   saveContext();
 }
 function selectTable(db, table, keepTab) {
   currentDb = db; currentTable = table; renderCrumbs(); renderInfo(); showTableDetails(db, table, keepTab);
   pushHistory(db, table.name, 'table');
-  highlightDb(db);
   saveContext();
 }
-function selectView(db, view) {
-  currentDb = db; currentTable = view; renderCrumbs(); renderInfo(); showViewDetails(db, view);
+function selectView(db, view, keepTab) {
+  currentDb = db; currentTable = view; renderCrumbs(); renderInfo(); showViewDetails(db, view, keepTab);
   pushHistory(db, view.name, 'view');
-  highlightDb(db);
   saveContext();
 }
 // Stored procedures, functions and triggers: show only the SQL definition.
 function selectObject(db, item) {
   currentDb = db; currentTable = item; renderCrumbs(); renderInfo(); showObjectDetails(db, item);
   pushHistory(db, item.name, 'object');
-  highlightDb(db);
   saveContext();
 }
 
-// Highlights the selected database node in the sidebar with a yellow variant.
-function highlightDb(db) {
-  document.querySelectorAll('.db-summary').forEach(s => {
-    const selected = s.dataset.db === db;
-    s.classList.toggle('border-green-500', !selected);
-    s.classList.toggle('bg-green-500/10', !selected);
-    s.classList.toggle('border-yellow-500', selected);
-    s.classList.toggle('bg-yellow-500/10', selected);
-  });
+// Loads a database's object lists once per connection, for counts and links.
+// Callers that arrive while it is loading share the same request.
+const pendingObjects = new Map();
+function loadDbObjects(db) {
+  if (dbCounts[db]) return Promise.resolve({ ok: true });
+  const cs = CS;
+  const key = JSON.stringify([cs, db]);
+  if (!pendingObjects.has(key)) {
+    pendingObjects.set(key, api('objects', { connectionString: cs, database: db }).then(data => {
+      if (data.ok && cs === CS) {
+        storeDbObjects(db, data.categories);
+        if (currentDb === db && !currentTable) renderInfo();
+      }
+      return data;
+    }).finally(() => pendingObjects.delete(key)));
+  }
+  return pendingObjects.get(key);
+}
+
+function storeDbObjects(db, categories) {
+  dbCounts[db] = {};
+  for (const [cat, items] of Object.entries(categories)) {
+    dbCounts[db][cat] = items.length;
+    if (cat === 'Tables') dbTables[db] = items;
+    if (cat === 'Views') dbViews[db] = items;
+  }
 }
 
 // --- Navigation history (back / forward) ---
@@ -1017,7 +1117,6 @@ function highlightDb(db) {
 // a non-null `name` represents a table view within that database.
 let navHistory = [];   // [{ db, name }]
 let navIndex = -1;     // pointer into navHistory
-let pendingRestoreDb = null; // db whose toggle should skip auto-select during restore
 
 function pushHistory(db, name, kind) {
   // Ignore if it's the same as the current entry
@@ -1035,7 +1134,7 @@ function applyHistory() {
   if (entry.kind === 'view') {
     const v = (dbViews[entry.db] || []).find(x => x.name === entry.name) || { name: entry.name, schemaName: 'dbo' };
     currentDb = entry.db; currentTable = v;
-    renderCrumbs(); renderInfo(); showViewDetails(entry.db, v);
+    renderCrumbs(); renderInfo(); showViewDetails(entry.db, v, true);
   } else if (entry.kind === 'object') {
     const item = { name: entry.name };
     currentDb = entry.db; currentTable = item;
@@ -1046,9 +1145,8 @@ function applyHistory() {
     renderCrumbs(); renderInfo(); showTableDetails(entry.db, t);
   } else {
     currentDb = entry.db; currentTable = null;
-    renderCrumbs(); renderInfo(); showDbDetails(entry.db);
+    renderCrumbs(); renderInfo(); showDbDetails(entry.db, true);
   }
-  highlightDb(entry.db);
   updateNavButtons();
 }
 
@@ -1096,6 +1194,7 @@ async function loadDbStats() {
     if (res.ok && Array.isArray(res.stats)) dbStats = res.stats;
   } catch (e) { /* ignore */ }
   if (!currentDb && !currentTable) renderServerHome();
+  else if (!currentTable) updateCrumbActions();   // view counts may only be known now
 }
 
 function renderServerHome() {
@@ -1272,98 +1371,6 @@ function renderServerSearchResults(container, results, term) {
   refreshIcons();
 }
 
-// Wires the sidebar cross-database table search input. Results replace the
-// database tree while a term is present and are grouped by database.
-function setupSidebarSearch() {
-  const input = document.getElementById('tree-search');
-  const results = document.getElementById('tree-search-results');
-  const tree = document.getElementById('tree');
-  if (!input || input.dataset.wired) return;
-  input.dataset.wired = '1';
-  let timer = null;
-  let seq = 0;
-  input.addEventListener('input', () => {
-    const term = input.value.trim();
-    clearTimeout(timer);
-    if (!term) {
-      results.innerHTML = '';
-      results.classList.add('hidden');
-      tree.classList.remove('hidden');
-      return;
-    }
-    timer = setTimeout(async () => {
-      const my = ++seq;
-      const groups = await searchTablesAllDbs(term);
-      if (my !== seq) return; // a newer keystroke superseded this request
-      tree.classList.add('hidden');
-      results.classList.remove('hidden');
-      renderSidebarSearchResults(groups, term);
-    }, 250);
-  });
-}
-
-// Renders cross-database search results in the sidebar: one collapsible node per
-// database listing its matching tables. Clicking a table navigates to it.
-function renderSidebarSearchResults(results, term) {
-  const host = document.getElementById('tree-search-results');
-  if (!host) return;
-  host.innerHTML = '';
-  if (!results.length) {
-    const empty = document.createElement('p');
-    empty.className = 'text-sm text-base-content/60 px-1';
-    empty.textContent = 'No tables match “' + term + '”.';
-    host.appendChild(empty);
-    return;
-  }
-  results.forEach(group => {
-    const d = document.createElement('details');
-    d.open = true;
-    d.className = 'collapse collapse-arrow border border-base-300 bg-base-100 rounded-box';
-    const summary = document.createElement('summary');
-    summary.className = 'collapse-title flex items-center gap-2 font-medium border border-green-500 bg-green-500/10 rounded-lg text-base-content';
-    summary.appendChild(icon('database'));
-    const name = document.createElement('span');
-    name.textContent = group.database;
-    summary.appendChild(name);
-    const badge = document.createElement('span');
-    badge.className = 'badge badge-sm bg-green-900 text-white border-none';
-    badge.textContent = group.tables.length;
-    summary.appendChild(badge);
-    const content = document.createElement('div');
-    content.className = 'collapse-content space-y-1';
-    group.tables.forEach(t => {
-      const row = document.createElement('label');
-      row.className = 'item-row flex items-center gap-2 rounded px-2 py-1 hover:bg-base-200 cursor-pointer';
-      row.appendChild(icon('table'));
-      const label = document.createElement('span');
-      label.textContent = t.name;
-      row.appendChild(label);
-      row.addEventListener('click', () => selectTable(group.database, { name: t.name, schemaName: t.schemaName }));
-      content.appendChild(row);
-    });
-    d.appendChild(summary);
-    d.appendChild(content);
-    host.appendChild(d);
-  });
-  refreshIcons();
-}
-
-// Resets and reveals the sidebar search once a connection is established.
-function resetSidebarSearch(show) {
-  const box = document.getElementById('tree-search-box');
-  const input = document.getElementById('tree-search');
-  const results = document.getElementById('tree-search-results');
-  const tree = document.getElementById('tree');
-  if (!box) return;
-  if (input) input.value = '';
-  if (results) { results.innerHTML = ''; results.classList.add('hidden'); }
-  // Don't override the collapsed sidebar: keep the tree/search hidden then.
-  const collapsed = document.getElementById('sidebar')?.classList.contains('sidebar-collapsed');
-  if (tree) tree.classList.toggle('hidden', !!collapsed);
-  box.classList.toggle('hidden', !!collapsed || !show);
-}
-
-
 // Renders a connection picker in the main content area: a grid of the supported
 // RDBMS engines plus a connection-string input. The input stays disabled until
 // an engine is selected.
@@ -1512,8 +1519,7 @@ function renderConnectionPicker() {
     if (selectedEngine && selectedEngine.key === 'sqlite' && !/data source=/i.test(value)) {
       csValue = 'Data Source=' + value + ';';
     }
-    const cs = document.getElementById('cs');
-    if (cs) cs.value = csValue;
+    CS = csValue;
     updateEngineBranding(csValue);
     connect();
   };
@@ -1529,7 +1535,8 @@ function renderConnectionPicker() {
 }
 
 // Mounts the <view-details> web component for the selected view.
-function showViewDetails(db, view) {
+function showViewDetails(db, view, keepTab) {
+  if (!keepTab) localStorage.removeItem(window.tabKey(activeTabId, 'view-tab'));
   const placeholder = document.getElementById('placeholder');
   if (placeholder) placeholder.style.display = 'none';
   const host = document.getElementById('detail');
@@ -1560,7 +1567,8 @@ function showObjectDetails(db, item) {
 }
 
 // Mounts the <db-details> web component for the selected database.
-function showDbDetails(db) {
+function showDbDetails(db, keepTab) {
+  if (!keepTab) localStorage.removeItem(window.tabKey(activeTabId, 'db-tab'));
   const placeholder = document.getElementById('placeholder');
   if (placeholder) placeholder.style.display = 'none';
   const host = document.getElementById('detail');
@@ -1570,21 +1578,26 @@ function showDbDetails(db) {
   el.setAttribute('tab-id', activeTabId);
   el.setAttribute('database', db);
   host.appendChild(el);
+  loadDbObjects(db);
 }
 
 window.addEventListener('DOMContentLoaded', async () => {
   initTheme();
-  initSidebarResize();
-  initSidebarToggle();
+  const copyCs = window.makeCopyButton(activeCs, 'Copy connection string',
+    () => showToast('Connection string copied to clipboard'));
+  copyCs.id = 'copy-cs-btn';
+  copyCs.setAttribute('aria-label', 'Copy connection string');
+  document.getElementById('engine-logo').parentElement.before(copyCs);
   refreshIcons();
   // Restore saved tabs (engine profiles). The active tab's connection string
   // drives the initial connection and branding.
   loadTabs();
+  tabVisitSeq = Math.max(0, ...tabs.map(t => t.lastVisited || 0));
+  markActiveTabVisited();
   const at = activeTab();
   const savedCs = at && at.cs;
   if (savedCs) {
     CS = savedCs;
-    document.getElementById('cs').value = savedCs;
     updateEngineBranding(savedCs);
     connect();
     return;
@@ -1603,87 +1616,15 @@ window.addEventListener('DOMContentLoaded', async () => {
   }
   if (data.connectionString) {
     CS = data.connectionString;
-    document.getElementById('cs').value = data.connectionString;
     updateEngineBranding(data.connectionString);
     connect();
   } else {
-    applyContext(at ? at.context : null);
+    if (at) at.type = 'connection';
+    renderTabs();
+    saveTabs();
+    applyContext(null);
   }
 });
-
-// Lets the user collapse/expand the sidebar by clicking the "Server" header.
-function initSidebarToggle() {
-  const sidebar = document.getElementById('sidebar');
-  const header = document.getElementById('sidebar-header');
-  if (!sidebar || !header) return;
-  applySidebarCollapsed(localStorage.getItem('sidebar-collapsed') === '1');
-  header.addEventListener('click', () => {
-    const next = !sidebar.classList.contains('sidebar-collapsed');
-    applySidebarCollapsed(next);
-    localStorage.setItem('sidebar-collapsed', next ? '1' : '0');
-  });
-}
-
-// Shows/hides the sidebar body, shrinking it to an icon-only strip when
-// collapsed. The "Server" icon stays visible so it can be clicked to expand.
-function applySidebarCollapsed(collapsed) {
-  const sidebar = document.getElementById('sidebar');
-  if (!sidebar) return;
-  const label = sidebar.querySelector('.sidebar-label');
-  const conn = sidebar.querySelector('.sidebar-conn');
-  const tree = document.getElementById('tree');
-  const searchBox = document.getElementById('tree-search-box');
-  const resizer = document.getElementById('sidebar-resizer');
-  sidebar.classList.toggle('sidebar-collapsed', collapsed);
-  if (collapsed) {
-    sidebar._prevWidth = sidebar.style.width || '';
-    sidebar.classList.remove('w-80');
-    sidebar.style.width = '3.25rem';
-    sidebar.classList.replace('p-4', 'p-2');
-  } else {
-    sidebar.classList.replace('p-2', 'p-4');
-    sidebar.style.width = sidebar._prevWidth || '';
-    if (!sidebar.style.width) sidebar.classList.add('w-80');
-  }
-  [label, conn, tree, resizer].forEach(el => { if (el) el.classList.toggle('hidden', collapsed); });
-  // The table-search box only shows when expanded AND connected.
-  if (searchBox) searchBox.classList.toggle('hidden', collapsed || !CS);
-}
-
-// Lets the user drag the right edge of the sidebar to resize it.
-function initSidebarResize() {
-  const sidebar = document.getElementById('sidebar');
-  const handle = document.getElementById('sidebar-resizer');
-  if (!sidebar || !handle) return;
-  const MIN = 220, MAX = 640;
-  const saved = parseInt(localStorage.getItem('sidebar-width') || '', 10);
-  if (saved >= MIN && saved <= MAX) {
-    sidebar.classList.remove('w-80');
-    sidebar.style.width = saved + 'px';
-  }
-  let dragging = false;
-  const onMove = (e) => {
-    if (!dragging) return;
-    const width = Math.min(MAX, Math.max(MIN, e.clientX - sidebar.getBoundingClientRect().left));
-    sidebar.style.width = width + 'px';
-  };
-  const onUp = () => {
-    if (!dragging) return;
-    dragging = false;
-    document.body.classList.remove('select-none', 'cursor-col-resize');
-    localStorage.setItem('sidebar-width', String(parseInt(sidebar.style.width, 10)));
-    window.removeEventListener('mousemove', onMove);
-    window.removeEventListener('mouseup', onUp);
-  };
-  handle.addEventListener('mousedown', (e) => {
-    e.preventDefault();
-    dragging = true;
-    sidebar.classList.remove('w-80');
-    document.body.classList.add('select-none', 'cursor-col-resize');
-    window.addEventListener('mousemove', onMove);
-    window.addEventListener('mouseup', onUp);
-  });
-}
 
 // Theme: use saved choice, otherwise follow the system preference.
 function initTheme() {
@@ -2001,7 +1942,10 @@ function removeProfileFromStore(engine) {
   tabs.filter(inEngine).forEach(t => clearTabState(t.id));
   tabs = tabs.filter(t => !inEngine(t));
   if (!tabs.length) tabs = [{ id: ++tabSeq, cs: '', context: null, type: null }];
-  if (!tabs.some(t => t.id === activeTabId)) activeTabId = tabs[0].id;
+  if (!tabs.some(t => t.id === activeTabId)) {
+    activeTabId = tabs[0].id;
+    markActiveTabVisited();
+  }
   saveTabs();
 }
 
@@ -2010,7 +1954,10 @@ function removeTabFromStore(id) {
   tabs = tabs.filter(t => t.id !== id);
   clearTabState(id);
   if (!tabs.length) tabs = [{ id: ++tabSeq, cs: '', context: null, type: null }];
-  if (!tabs.some(t => t.id === activeTabId)) activeTabId = tabs[0].id;
+  if (!tabs.some(t => t.id === activeTabId)) {
+    activeTabId = tabs[0].id;
+    markActiveTabVisited();
+  }
   saveTabs();
 }
 
@@ -2316,7 +2263,6 @@ function updateEngineBranding(cs) {
 }
 
 async function connect() {
-  CS = document.getElementById('cs').value;
   // Bind this connection string to the active tab and, if it was a "New
   // connection" tab, turn it into a normal database tab.
   const at = activeTab();
@@ -2326,19 +2272,14 @@ async function connect() {
   }
   updateEngineBranding(CS);
   const status = document.getElementById('status');
-  const tree = document.getElementById('tree');
-  tree.innerHTML = '';
-  resetSidebarSearch(false);
+  databases = [];
   currentDb = null; currentTable = null; dbCounts = {}; dbTables = {}; renderCrumbs();
   navHistory = []; navIndex = -1; updateNavButtons();
   const data = await api('connect', { connectionString: CS });
   if (!data.ok) { status.innerHTML = '<div role="alert" class="alert alert-error alert-soft">' + data.error + '</div>'; return; }
   totalDbs = data.databases.length;
+  databases = data.databases;
   renderInfo();
-  data.databases.forEach(db => tree.appendChild(dbNode(db)));
-  refreshIcons();
-  resetSidebarSearch(true);
-  setupSidebarSearch();
   saveTabs();
   renderTabs();
   await applyContext(at ? at.context : null);
@@ -2374,37 +2315,19 @@ async function applyContext(saved) {
   // Connection tabs render the engine picker instead of a database view.
   const tab = activeTab();
   if (tab && tab.type === 'connection') {
-    renderCrumbs(); renderInfo(); clearTableDetails(); highlightDb(null); updateNavButtons();
-    resetSidebarSearch(false);
+    renderCrumbs(); renderInfo(); clearTableDetails(); updateNavButtons();
     renderConnectionPicker();
     return;
   }
   if (!saved || !saved.db) {
-    renderCrumbs(); renderInfo(); clearTableDetails(); highlightDb(null); updateNavButtons();
+    renderCrumbs(); renderInfo(); clearTableDetails(); updateNavButtons();
     renderServerHome();
     return;
   }
-  const data = await api('objects', { connectionString: CS, database: saved.db });
-  if (data.ok) {
-    dbCounts[saved.db] = {};
-    for (const [cat, items] of Object.entries(data.categories)) {
-      dbCounts[saved.db][cat] = items.length;
-      if (cat === 'Tables') dbTables[saved.db] = items;
-      if (cat === 'Views') dbViews[saved.db] = items;
-    }
-  }
-  // Expand the database node in the sidebar. Setting `open` fires the node's
-  // (async) toggle handler; `pendingRestoreDb` tells it not to auto-select the
-  // db so the deeper selection applied below survives.
-  const summary = document.querySelector('.db-summary[data-db="' + (window.CSS && CSS.escape ? CSS.escape(saved.db) : saved.db) + '"]');
-  if (summary && summary.parentElement) {
-    pendingRestoreDb = saved.db;
-    summary.parentElement.open = true;
-  }
-  // Re-apply the deeper selection last so it isn't clobbered by the expand.
+  await loadDbObjects(saved.db);
   if (saved.kind === 'view') {
     const v = (dbViews[saved.db] || []).find(x => x.name === saved.name) || { name: saved.name, schemaName: 'dbo' };
-    selectView(saved.db, v);
+    selectView(saved.db, v, true);
   } else if (saved.kind === 'object') {
     selectObject(saved.db, { name: saved.name });
   } else if (saved.name) {
@@ -2413,234 +2336,8 @@ async function applyContext(saved) {
       { name: saved.name, schemaName: saved.schemaName || 'dbo' };
     selectTable(saved.db, t, true);
   } else {
-    selectDb(saved.db);
+    selectDb(saved.db, true);
   }
-}
-
-// Creates a styled filter input (does not itself filter anything).
-function makeFilter(placeholder) {
-  const filter = document.createElement('input');
-  filter.type = 'text';
-  filter.placeholder = placeholder;
-  filter.className = 'input input-sm mb-2 w-full';
-  filter.addEventListener('click', e => e.stopPropagation()); // don't toggle <details>
-  return filter;
-}
-
-function dbNode(db) {
-  const d = document.createElement('details');
-  d.className = 'collapse collapse-arrow border border-base-300 bg-base-100 rounded-box';
-  const summary = document.createElement('summary');
-  summary.className = 'db-summary collapse-title flex items-center gap-2 font-medium border border-green-500 bg-green-500/10 rounded-lg text-base-content';
-  summary.dataset.db = db;
-  summary.appendChild(icon('database'));
-  const dbName = document.createElement('span');
-  dbName.textContent = db;
-  summary.appendChild(dbName);
-  const content = document.createElement('div');
-  content.className = 'collapse-content space-y-2';
-  d.appendChild(summary);
-  d.appendChild(content);
-  summary.addEventListener('click', () => selectDb(db));
-  let loaded = false;
-  d.addEventListener('toggle', async () => {
-    if (!d.open) return;
-    // During context restore the deeper selection (table/view) is applied
-    // separately; skip the db-level auto-select once so it isn't clobbered.
-    if (pendingRestoreDb === db) { pendingRestoreDb = null; } else { selectDb(db); }
-    if (loaded) return;
-    loaded = true;
-    const data = await api('objects', { connectionString: CS, database: db });
-    if (!data.ok) { content.innerHTML = '<div role="alert" class="alert alert-error alert-soft">' + data.error + '</div>'; return; }
-    dbCounts[db] = {};
-    for (const [cat, items] of Object.entries(data.categories)) {
-      dbCounts[db][cat] = items.length;
-      if (cat === 'Tables') dbTables[db] = items;
-      if (cat === 'Views') dbViews[db] = items;
-      content.appendChild(categoryNode(cat, items, db));
-    }
-    refreshIcons();
-    if (currentDb === db && !currentTable) renderInfo();
-  });
-  return d;
-}
-
-// A single selectable table/view/object row. `offset` is the number of leading
-// characters (the consumed group prefix) to hide from the displayed name;
-// selection and filtering still use the full name.
-function itemRow(cat, item, db, offset) {
-  const showCounts = (cat === 'Tables' || cat === 'Views');
-  const label = document.createElement('label');
-  label.className = 'item-row flex items-center gap-2 rounded px-2 py-1 hover:bg-base-200 cursor-pointer';
-  label.dataset.name = item.name;                 // filter on the raw name only
-  label.appendChild(icon(CAT_ICONS[cat] || 'file'));
-  let display = item.name.slice(offset || 0).replace(/^_+/, '');
-  if (!display) display = item.name;
-  const name = document.createElement('span');
-  name.textContent = display;
-  label.appendChild(name);
-  if (showCounts && item.rowCount > 0) {
-    const badge = document.createElement('span');
-    badge.className = 'badge badge-sm badge-ghost';
-    badge.textContent = item.rowCount.toLocaleString();
-    label.appendChild(badge);
-  }
-  label.addEventListener('click', () => {
-    if (cat === 'Tables') selectTable(db, item);
-    else if (cat === 'Views') selectView(db, item);
-    else if (cat === 'Stored Procedures' || cat === 'Functions' || cat === 'Triggers') selectObject(db, item);
-    else selectDb(db);
-  });
-  return label;
-}
-
-// Prefix used to group items: text before the first underscore,
-// otherwise the leading camel/Pascal-case token.
-function prefixOf(name) {
-  const i = name.indexOf('_');
-  if (i > 0) return name.slice(0, i);
-  const m = name.match(/^[A-Za-z][a-z0-9]*/);
-  return m ? m[0] : name;
-}
-
-// Longest common prefix shared by a list of strings.
-function commonPrefix(strings) {
-  if (!strings.length) return '';
-  let p = strings[0];
-  for (let i = 1; i < strings.length && p; i++) {
-    const s = strings[i];
-    let j = 0;
-    while (j < p.length && j < s.length && p[j] === s[j]) j++;
-    p = p.slice(0, j);
-  }
-  return p;
-}
-
-// A collapsible group of rows sharing a name prefix. `offset` is the number of
-// leading characters already consumed by parent groups; `segment` is this group's label.
-function prefixGroupNode(cat, segment, items, db, offset) {
-  const g = document.createElement('details');
-  g.className = 'collapse collapse-arrow border border-base-300 bg-base-100 rounded-box group-node';
-  g.dataset.name = segment;
-  const summary = document.createElement('summary');
-  summary.className = 'collapse-title flex items-center gap-2 font-medium border border-orange-500 bg-orange-500/10 rounded-lg text-base-content';
-  const label = document.createElement('span');
-  label.textContent = '(' + segment + ')';
-  const badge = document.createElement('span');
-  badge.className = 'badge badge-sm bg-orange-900 text-white border-none';
-  badge.textContent = items.length;
-  summary.appendChild(icon('folder'));
-  summary.appendChild(label);
-  summary.appendChild(badge);
-  const content = document.createElement('div');
-  content.className = 'collapse-content';
-  renderItems(content, cat, items, db, offset);
-  g.appendChild(summary);
-  g.appendChild(content);
-  return g;
-}
-
-// Renders items into `container`, grouping by the next name segment when the
-// list is long. Groups with a single item are shown as a plain row (no group).
-function renderItems(container, cat, items, db, offset) {
-  offset = offset || 0;
-  if (items.length <= 3) {
-    items.forEach(item => container.appendChild(itemRow(cat, item, db, offset)));
-    return;
-  }
-  const groups = {};
-  items.forEach(item => {
-    const seg = prefixOf(item.name.slice(offset).replace(/^_+/, ''));
-    (groups[seg] = groups[seg] || []).push(item);
-  });
-  Object.keys(groups).sort().forEach(seg => {
-    const gi = groups[seg];
-    if (gi.length === 1) {
-      container.appendChild(itemRow(cat, gi[0], db, offset));
-      return;
-    }
-    // The group's label/prefix is the longest common prefix of its members
-    // (from `offset`), so e.g. "abaBPM..." collapses to a "BPM" group.
-    const rests = gi.map(it => {
-      const sliced = it.name.slice(offset);
-      const stripped = sliced.replace(/^_+/, '');
-      return { lead: sliced.length - stripped.length, rest: stripped };
-    });
-    const label = commonPrefix(rests.map(r => r.rest)) || seg;
-    const consumed = offset + rests[0].lead + label.length;
-    if (consumed <= offset) {
-      gi.forEach(item => container.appendChild(itemRow(cat, item, db, offset)));
-    } else {
-      // Display the full cumulative prefix (from the start of the name) so
-      // nested groups keep the parent group's text instead of stripping it.
-      const fullLabel = gi[0].name.slice(0, consumed);
-      container.appendChild(prefixGroupNode(cat, fullLabel, gi, db, consumed));
-    }
-  });
-}
-
-function categoryNode(cat, items, db) {
-  const d = document.createElement('details');
-  d.className = 'collapse collapse-arrow border border-base-300 bg-base-100 rounded-box cat-node';
-  d.dataset.name = cat;
-
-  const summary = document.createElement('summary');
-  summary.className = 'collapse-title flex items-center gap-2 font-medium';
-  summary.appendChild(icon(CAT_ICONS[cat] || 'file'));
-  const catLabel = document.createElement('span');
-  catLabel.textContent = cat;
-  summary.appendChild(catLabel);
-  const catBadge = document.createElement('span');
-  catBadge.className = 'badge badge-sm badge-ghost';
-  catBadge.textContent = items.length;
-  summary.appendChild(catBadge);
-
-  const content = document.createElement('div');
-  content.className = 'collapse-content';
-
-  // Filter box: while typing we show a flat filtered list; grouping is used
-  // only when the filter is empty.
-  const filter = makeFilter('filter ' + cat.toLowerCase() + '...');
-  content.appendChild(filter);
-
-  const grouped = document.createElement('div');
-  grouped.className = 'space-y-2';
-  const flat = document.createElement('div');
-  flat.className = 'space-y-1';
-  flat.style.display = 'none';
-  content.appendChild(grouped);
-  content.appendChild(flat);
-
-  const groupable = (cat === 'Tables' || cat === 'Views');
-  if (groupable) {
-    renderItems(grouped, cat, items, db, 0);
-  } else {
-    items.forEach(item => grouped.appendChild(itemRow(cat, item, db, 0)));
-  }
-
-  let flatBuilt = false;
-  filter.addEventListener('input', () => {
-    const term = filter.value.trim().toLowerCase();
-    if (!term) {
-      grouped.style.display = '';
-      flat.style.display = 'none';
-      return;
-    }
-    if (!flatBuilt) {
-      items.forEach(item => flat.appendChild(itemRow(cat, item, db, 0)));
-      flatBuilt = true;
-      refreshIcons();
-    }
-    grouped.style.display = 'none';
-    flat.style.display = '';
-    flat.querySelectorAll('.item-row').forEach(el => {
-      el.style.display = el.dataset.name.toLowerCase().includes(term) ? '' : 'none';
-    });
-  });
-
-  d.appendChild(summary);
-  d.appendChild(content);
-  return d;
 }
 
 // Opens a database (or one of its tables) in a new tab on the active connection.
@@ -2653,13 +2350,13 @@ function openInNewTab(db, tableName) {
   };
   tabs.push(tab);
   activeTabId = tab.id;
+  markActiveTabVisited();
   navHistory = []; navIndex = -1; updateNavButtons();
   CS = cs;
-  const csInput = document.getElementById('cs');
-  if (csInput) csInput.value = CS;
   updateEngineBranding(CS);
   renderTabs();
-  connect();                   // rebuilds the sidebar and applies the new tab's context
+  saveTabs();
+  connect();                   // reconnects and applies the new tab's context
 }
 
 window.openRelatedTableInTab = function(connectionString, database, schema, tableName, sourceTabId) {
@@ -2707,6 +2404,7 @@ document.addEventListener('keydown', (e) => {
 });
 
 function openQuickSwitcher() {
+  if (quickSwitcher || document.querySelector('dialog[open]')) return;
   const overlay = document.createElement('div');
   overlay.style.cssText = 'position:fixed;inset:0;z-index:1000;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.35);';
   const box = document.createElement('div');
@@ -2730,10 +2428,12 @@ function openQuickSwitcher() {
   let selIdx = 0;
   let tableGroups = [];  // server search results for the current term
   let searchSeq = 0, searchTimer = null;
+  let undoProgressTimer = null;
   let lastPointer = null;
 
   const close = () => {
     clearTimeout(searchTimer);
+    clearInterval(undoProgressTimer);
     overlay.remove();
     quickSwitcher = null;
   };
@@ -2748,11 +2448,42 @@ function openQuickSwitcher() {
     if (cur) cur.row.scrollIntoView({ block: 'nearest' });
   };
 
-  const addRow = (content, activate) => {
+  const addRow = (content, activate, database, isActive, tabId, keepOpen) => {
     const row = document.createElement('div');
     row.className = 'rounded-box';
     row.style.cssText = 'display:flex;align-items:center;padding:2px 4px;cursor:pointer;';
     row.appendChild(content);
+    if (database) {
+      const dbLabel = document.createElement('span');
+      dbLabel.className = 'text-sm opacity-60';
+      dbLabel.style.cssText = 'margin-left:auto;padding-left:.5rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
+      dbLabel.textContent = database;
+      dbLabel.title = database;
+      row.appendChild(dbLabel);
+    }
+    if (tabId != null) {
+      const closeBtn = document.createElement('button');
+      closeBtn.type = 'button';
+      closeBtn.className = 'btn btn-ghost btn-xs btn-square';
+      closeBtn.style.marginLeft = database ? '.5rem' : 'auto';
+      closeBtn.setAttribute('aria-label', 'Close tab: ' + content.textContent.trim());
+      closeBtn.title = tabs.length > 1 ? 'Close tab' : 'At least one tab must remain open';
+      closeBtn.disabled = tabs.length <= 1;
+      closeBtn.appendChild(icon('x'));
+      closeBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const previousCs = CS;
+        closeTab(tabId);
+        if (previousCs !== CS) {
+          ++searchSeq;
+          input.dispatchEvent(new Event('input'));
+        } else {
+          render(true);
+        }
+        input.focus();
+      });
+      row.appendChild(closeBtn);
+    }
     const idx = items.length;
     row.addEventListener('mousemove', (e) => {
       // Ignore the synthetic mousemove fired when the list appears under a
@@ -2761,13 +2492,16 @@ function openQuickSwitcher() {
       lastPointer = { x: e.clientX, y: e.clientY };
       if (moved && selIdx !== idx) { selIdx = idx; highlight(); }
     });
-    row.addEventListener('click', () => { close(); activate(); });
+    row.addEventListener('click', () => {
+      if (!keepOpen) close();
+      activate();
+    });
     list.appendChild(row);
-    items.push({ row, activate });
+    items.push({ row, activate, isActive, keepOpen });
+    return row;
   };
 
-  // Non-open database/table entry: engine logo, name, table icon (+ db name for
-  // tables) and a trailing external-link icon.
+  // Non-open database/table entry: engine logo, name, table and external-link icons.
   const closedEntry = (db, tableName) => {
     const el = document.createElement('span');
     el.className = 'btn btn-sm btn-ghost pointer-events-none';
@@ -2785,10 +2519,6 @@ function openQuickSwitcher() {
     el.appendChild(txt);
     if (tableName) {
       el.appendChild(icon('table'));
-      const dbTxt = document.createElement('span');
-      dbTxt.className = 'opacity-60 font-normal';
-      dbTxt.textContent = db;
-      el.appendChild(dbTxt);
     }
     el.appendChild(icon('external-link', 'opacity-60'));
     el.title = db;
@@ -2798,42 +2528,44 @@ function openQuickSwitcher() {
   const render = (keepSel) => {
     const q = input.value.trim().toLowerCase();
     const prevSel = selIdx;
+    const activeWasSelected = keepSel && items[selIdx] && items[selIdx].isActive;
+    clearInterval(undoProgressTimer);
     list.innerHTML = '';
     items = [];
 
     // 1) Open tabs (cloned from the tab strip so they look identical).
     const openKeys = new Set();
-    tabs.forEach(tab => {
-      if (tab.type === 'connection') return;
+    let activeEntry = null;
+    tabs.slice().sort((a, b) => (b.lastVisited || 0) - (a.lastVisited || 0)).forEach(tab => {
       const sel = tabSelection(tab, tab.id === activeTabId);
       if ((tab.cs || '') === (CS || '') && sel.db) {
         if (!sel.name) openKeys.add('db\u0000' + sel.db);
         else if (sel.kind === 'table') openKeys.add('t\u0000' + sel.db + '\u0000' + sel.name);
       }
-      const hay = [sel.name, sel.db || 'Server'].filter(Boolean).join('\u0000').toLowerCase();
+      const hay = tab.type === 'connection' ? 'new connection' :
+        [sel.name, sel.db || 'Server'].filter(Boolean).join('\u0000').toLowerCase();
       if (q && !hay.includes(q)) return;
       const src = document.querySelector('#db-tabs button[data-tab-id="' + tab.id + '"]');
       if (!src) return;
       const clone = src.cloneNode(true);
       clone.removeAttribute('draggable');
       clone.removeAttribute('data-tab-id');
+      clone.style.display = '';
       clone.style.boxShadow = '';
       clone.style.opacity = '';
       clone.classList.add('pointer-events-none');
       const x = clone.querySelector('[title="Close tab"]');
       if (x) x.remove();
-      addRow(clone, () => switchTab(tab.id));
+      const addTab = () => addRow(clone, () => switchTab(tab.id), sel.name && sel.db, tab.id === activeTabId, tab.id);
+      if (tab.id === activeTabId) activeEntry = addTab;
+      else addTab();
     });
     const openCount = items.length;
 
     // 2) Databases and tables that are not open in any tab (only while typing).
     const closed = [];
     if (q && CS) {
-      const seenDbs = new Set();
-      document.querySelectorAll('#tree .db-summary').forEach(s => {
-        const db = s.dataset.db;
-        if (!db || seenDbs.has(db)) return;
-        seenDbs.add(db);
+      databases.forEach(db => {
         if (db.toLowerCase().includes(q) && !openKeys.has('db\u0000' + db)) closed.push({ db, table: null });
       });
       tableGroups.forEach(g => (g.tables || []).forEach(t => {
@@ -2842,12 +2574,17 @@ function openQuickSwitcher() {
         }
       }));
     }
-    if (openCount && closed.length) {
+    const addSeparator = () => {
       const sep = document.createElement('div');
       sep.style.cssText = 'border-top:1px solid var(--color-base-300);margin:.35rem 0;';
       list.appendChild(sep);
+    };
+    if (openCount && closed.length) addSeparator();
+    closed.forEach(c => addRow(closedEntry(c.db, c.table), () => openInNewTab(c.db, c.table), c.table && c.db));
+    if (activeEntry) {
+      if (closed.length) addSeparator();
+      activeEntry();
     }
-    closed.forEach(c => addRow(closedEntry(c.db, c.table), () => openInNewTab(c.db, c.table)));
 
     if (!items.length) {
       const empty = document.createElement('div');
@@ -2855,9 +2592,40 @@ function openQuickSwitcher() {
       empty.textContent = 'No matches';
       list.appendChild(empty);
     }
-    selIdx = keepSel ? Math.min(prevSel, Math.max(0, items.length - 1)) : 0;
+    if (lastClosedTab && performance.now() < lastClosedTab.expiresAt) {
+      addSeparator();
+      const undo = document.createElement('button');
+      undo.type = 'button';
+      undo.className = 'btn btn-sm btn-ghost';
+      undo.style.justifyContent = 'flex-start';
+      undo.appendChild(icon('undo-2'));
+      undo.appendChild(document.createTextNode('Undo closing "' + lastClosedTab.name + '"'));
+      const row = addRow(undo, reopenLastClosedTab, null, false, null, true);
+      row.style.flexDirection = 'column';
+      row.style.alignItems = 'stretch';
+      const progress = document.createElement('progress');
+      progress.max = CLOSE_UNDO_MS;
+      progress.setAttribute('aria-label', 'Time remaining to undo closing ' + lastClosedTab.name);
+      progress.style.cssText = 'width:100%;height:4px;accent-color:var(--color-primary);';
+      const updateProgress = () => {
+        progress.value = Math.max(0, lastClosedTab ? lastClosedTab.expiresAt - performance.now() : 0);
+      };
+      updateProgress();
+      undoProgressTimer = setInterval(updateProgress, 100);
+      row.appendChild(progress);
+    }
+    const activeIndex = items.findIndex(item => item.isActive);
+    selIdx = activeWasSelected && activeIndex !== -1 ? activeIndex :
+      keepSel ? Math.min(prevSel, Math.max(0, items.length - 1)) : 0;
     refreshIcons();
     highlight();
+  };
+
+  quickSwitcher.refresh = () => render(true);
+  quickSwitcher.refreshAfterUndo = () => {
+    ++searchSeq;
+    input.dispatchEvent(new Event('input'));
+    input.focus();
   };
 
   input.addEventListener('input', () => {
@@ -2885,7 +2653,10 @@ function openQuickSwitcher() {
     } else if (e.key === 'Enter') {
       e.preventDefault();
       const it = items[selIdx];
-      if (it) { close(); it.activate(); }
+      if (it) {
+        if (!it.keepOpen) close();
+        it.activate();
+      }
     } else if (e.key === 'Escape') {
       e.preventDefault();
       close();
