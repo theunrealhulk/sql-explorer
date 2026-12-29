@@ -10,6 +10,7 @@ import {
   RoutineCategories,
   DatabaseStat,
 } from './SqlServerModel';
+import { ROWS_PER_DATABASE, ROWS_PER_TABLE, ValueSearchListener, ValueMatchRow, addRowKeys, displayRow, preview } from './valueSearch';
 
 // Extracts the SQLite file path from a connection string. Accepts either a
 // bare path or a "Data Source=...;" / "Filename=..." style string.
@@ -67,6 +68,70 @@ interface RawIndex {
 }
 
 export class SqliteModel {
+  static async searchValues(
+    connectionString: string,
+    databases: string[],
+    term: string,
+    onEvent: ValueSearchListener,
+    signal: AbortSignal
+  ): Promise<void> {
+    const database = databases[0];
+    const like = '%' + term.replace(/[\\%_]/g, '\\$&') + '%';
+    const db = openDb(connectionString);
+    try {
+      const tables = db.prepare(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
+      ).all() as { name: string }[];
+      onEvent({ type: 'start', database, total: tables.length });
+      let done = 0;
+      let found = 0;
+      for (const table of tables) {
+        // better-sqlite3 is synchronous: yield so progress is sent and Stop is seen.
+        await new Promise(resolve => setImmediate(resolve));
+        if (signal.aborted) return;
+        try {
+          const columns = (db.prepare(`PRAGMA table_info(${qid(table.name)})`).all() as RawColumn[]);
+          const primaryKey = columns.filter(c => c.pk > 0).sort((a, b) => a.pk - b.pk).map(c => c.name);
+          const names = columns.map(c => c.name);
+          const texts = names.map(c => `CASE WHEN typeof(${qid(c)}) <> 'blob' THEN CAST(${qid(c)} AS TEXT) END`);
+          const records = db.prepare(
+            `SELECT * FROM ${qid(table.name)}
+              WHERE ${texts.map(text => `${text} LIKE @term ESCAPE '\\'`).join(' OR ')}
+              LIMIT ${ROWS_PER_TABLE + 1}`
+          ).all({ term: like }) as Record<string, unknown>[];
+          const needle = term.toLowerCase();
+          const rows: ValueMatchRow[] = records
+            .slice(0, Math.min(ROWS_PER_TABLE, ROWS_PER_DATABASE - found))
+            .map(record => ({
+              schemaName: 'main',
+              tableName: table.name,
+              matches: names
+                .filter(c => record[c] != null && !Buffer.isBuffer(record[c]) &&
+                  String(record[c]).toLowerCase().includes(needle))
+                .map(column => ({ column, value: preview(record[column]) })),
+              row: displayRow(record),
+              key: [],
+            }));
+          addRowKeys(rows, primaryKey);
+          found += rows.length;
+          onEvent({
+            type: 'progress', database, done: ++done, rows,
+            ...(records.length > ROWS_PER_TABLE ? { truncated: table.name } : {}),
+          });
+        } catch {
+          onEvent({ type: 'progress', database, done: ++done, rows: [], failed: table.name });
+        }
+        if (found >= ROWS_PER_DATABASE) {
+          onEvent({ type: 'done', database, capped: true });
+          return;
+        }
+      }
+      onEvent({ type: 'done', database });
+    } finally {
+      db.close();
+    }
+  }
+
   static async listPrimaryKeys(connectionString: string, _database: string): Promise<PrimaryKeyColumn[]> {
     const db = openDb(connectionString);
     try {

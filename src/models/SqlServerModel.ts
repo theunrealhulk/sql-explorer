@@ -1,4 +1,5 @@
-import { getPool } from '../config/db';
+import { getPool, openPool } from '../config/db';
+import { ROWS_PER_DATABASE, ROWS_PER_TABLE, ValueSearchListener, addRowKeys, displayRow, preview } from './valueSearch';
 
 // Quotes a SQL Server identifier safely (escapes closing brackets).
 function qid(name: string): string {
@@ -279,7 +280,6 @@ export class SqlServerModel {
                (SELECT COUNT(*) FROM [${database}].sys.columns c
                   WHERE c.object_id = v.object_id) AS fieldCount,
                0 AS fkCount,
-               0 AS [rowCount],
                0 AS referencedByCount,
                CAST(NULL AS nvarchar(max)) AS referencedBy,
                0 AS referencesCount,
@@ -288,18 +288,6 @@ export class SqlServerModel {
         JOIN [${database}].sys.schemas s ON s.schema_id = v.schema_id
         ORDER BY v.name`)
       ).recordset;
-
-      // Row counts for views require a real query; guard each one
-      for (const v of views) {
-        try {
-          const c = await r.query<{ n: number }>(
-            `SELECT COUNT(*) AS n FROM [${database}].[${v.schemaName}].[${v.name}]`
-          );
-          v.rowCount = c.recordset[0].n;
-        } catch {
-          v.rowCount = 0;
-        }
-      }
 
       return {
         Tables: tables,
@@ -324,6 +312,151 @@ export class SqlServerModel {
   }
 
   // Programmable objects only (cheap: no table/view statistics).
+  // Counting a view runs its whole query, so this is done only for requested views.
+  // A view that fails to run counts as 0.
+  static async countViewRows(
+    connectionString: string,
+    database: string,
+    views: { schemaName: string; name: string }[]
+  ): Promise<number[]> {
+    const pool = await getPool(connectionString);
+    const counts = new Array<number>(views.length).fill(0);
+    let next = 0;
+    // A few at a time, leaving pool connections free for other requests.
+    const worker = async (): Promise<void> => {
+      while (next < views.length) {
+        const i = next++;
+        try {
+          const result = await pool.request().query<{ n: number }>(
+            `SELECT COUNT(*) AS n FROM ${qid(database)}.${qid(views[i].schemaName)}.${qid(views[i].name)}`
+          );
+          counts[i] = result.recordset[0].n;
+        } catch {
+          counts[i] = 0;
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: 4 }, worker));
+    return counts;
+  }
+
+  // Case-insensitive substring search over every text-convertible column.
+  // Databases are searched in parallel, the tables of one database in turn.
+  static async searchValues(
+    connectionString: string,
+    databases: string[],
+    term: string,
+    onEvent: ValueSearchListener,
+    signal: AbortSignal
+  ): Promise<void> {
+    const pool = await openPool(connectionString, {
+      requestTimeout: 60_000,
+      pool: { max: databases.length, acquireTimeoutMillis: 120_000 },
+    });
+    const like = '%' + term.replace(/[%_[]/g, m => '[' + m + ']') + '%';
+
+    const searchDatabase = async (database: string): Promise<void> => {
+      let request = pool.request();
+      const cancel = (): void => request.cancel();
+      signal.addEventListener('abort', cancel);
+      try {
+        const q = qid(database);
+        const columns = (await request.query<{ schemaName: string; tableName: string; columnName: string; isIdentity: boolean }>(
+          `SELECT s.name AS schemaName, t.name AS tableName, c.name AS columnName, c.is_identity AS isIdentity
+             FROM ${q}.sys.tables t
+             JOIN ${q}.sys.schemas s ON s.schema_id = t.schema_id
+             JOIN ${q}.sys.columns c ON c.object_id = t.object_id
+             JOIN ${q}.sys.types ty ON ty.user_type_id = c.user_type_id
+             LEFT JOIN ${q}.sys.types base ON base.user_type_id = c.system_type_id
+            WHERE COALESCE(base.name, ty.name) NOT IN
+                  ('binary', 'varbinary', 'image', 'timestamp', 'geometry', 'geography')
+            ORDER BY s.name, t.name, c.column_id`
+        )).recordset;
+        const tables = new Map<string, { schemaName: string; tableName: string; columns: string[]; identity?: string }>();
+        for (const column of columns) {
+          const key = JSON.stringify([column.schemaName, column.tableName]);
+          if (!tables.has(key)) tables.set(key, { schemaName: column.schemaName, tableName: column.tableName, columns: [] });
+          tables.get(key)!.columns.push(column.columnName);
+          if (column.isIdentity) tables.get(key)!.identity = column.columnName;
+        }
+
+        request = pool.request();
+        // Primary key first, otherwise another unique index.
+        const indexed = (await request.query<{ schemaName: string; tableName: string; indexId: number; columnName: string }>(
+          `SELECT s.name AS schemaName, t.name AS tableName, i.index_id AS indexId, c.name AS columnName
+             FROM ${q}.sys.tables t
+             JOIN ${q}.sys.schemas s ON s.schema_id = t.schema_id
+             JOIN ${q}.sys.indexes i ON i.object_id = t.object_id
+             JOIN ${q}.sys.index_columns ic ON ic.object_id = i.object_id AND ic.index_id = i.index_id
+             JOIN ${q}.sys.columns c ON c.object_id = ic.object_id AND c.column_id = ic.column_id
+            WHERE i.is_unique = 1 AND i.has_filter = 0 AND i.is_disabled = 0 AND ic.key_ordinal > 0
+            ORDER BY s.name, t.name, i.is_primary_key DESC, i.index_id, ic.key_ordinal`
+        )).recordset;
+        const uniqueKeys = new Map<string, { indexId: number; columns: string[] }>();
+        for (const column of indexed) {
+          const key = JSON.stringify([column.schemaName, column.tableName]);
+          if (!uniqueKeys.has(key)) uniqueKeys.set(key, { indexId: column.indexId, columns: [] });
+          const index = uniqueKeys.get(key)!;
+          if (index.indexId === column.indexId) index.columns.push(column.columnName);
+        }
+        onEvent({ type: 'start', database, total: tables.size });
+
+        let done = 0;
+        let found = 0;
+        for (const table of tables.values()) {
+          if (signal.aborted) return;
+          const full = `${q}.${qid(table.schemaName)}.${qid(table.tableName)}`;
+          const texts = table.columns.map(c => `TRY_CONVERT(NVARCHAR(MAX), t.${qid(c)}) COLLATE Latin1_General_CI_AS`);
+          const hits = texts.map((text, i) => `CASE WHEN ${text} LIKE @term THEN ${text} END AS [__match${i}]`);
+          try {
+            request = pool.request().input('term', like);
+            const records = (await request.query<Record<string, unknown>>(
+              `SELECT TOP (${ROWS_PER_TABLE + 1}) t.*, ${hits.join(', ')}
+                 FROM ${full} AS t
+                WHERE ${texts.map(text => `${text} LIKE @term`).join(' OR ')}`
+            )).recordset;
+            const kept = records.slice(0, Math.min(ROWS_PER_TABLE, ROWS_PER_DATABASE - found));
+            const rows = kept.map(record => {
+              const matches: { column: string; value: string }[] = [];
+              table.columns.forEach((column, i) => {
+                const value = record['__match' + i];
+                if (value != null) matches.push({ column, value: preview(value) });
+                delete record['__match' + i];
+              });
+              return { schemaName: table.schemaName, tableName: table.tableName, row: displayRow(record), matches, key: [] };
+            });
+            const declared = uniqueKeys.get(JSON.stringify([table.schemaName, table.tableName]))?.columns;
+            addRowKeys(rows, declared ?? (table.identity ? [table.identity] : []));
+            found += rows.length;
+            onEvent({
+              type: 'progress', database, done: ++done, rows,
+              ...(records.length > ROWS_PER_TABLE ? { truncated: table.schemaName + '.' + table.tableName } : {}),
+            });
+          } catch {
+            if (signal.aborted) return;
+            // No permission, timeout, ...: report the table and carry on.
+            onEvent({ type: 'progress', database, done: ++done, rows: [], failed: table.schemaName + '.' + table.tableName });
+          }
+          if (found >= ROWS_PER_DATABASE) {
+            onEvent({ type: 'done', database, capped: true });
+            return;
+          }
+        }
+        onEvent({ type: 'done', database });
+      } catch (err) {
+        if (!signal.aborted) onEvent({ type: 'done', database, error: (err as Error).message });
+      } finally {
+        signal.removeEventListener('abort', cancel);
+      }
+    };
+
+    try {
+      await Promise.all(databases.map(searchDatabase));
+    } finally {
+      await pool.close();
+    }
+  }
+
   static async listRoutines(connectionString: string, database: string): Promise<RoutineCategories> {
     const pool = await getPool(connectionString);
     try {
@@ -914,7 +1047,7 @@ export class SqlServerModel {
     rowsAffected: number[];
   }> {
     const MAX_ROWS = 1000;
-    const pool = await getPool(connectionString);
+    const pool = await openPool(connectionString);
     try {
       const result = await pool.request().query(`USE ${qid(database)};\n${sqlText}`);
       const sets = (result.recordsets as unknown as Array<Record<string, unknown>[]>) || [];

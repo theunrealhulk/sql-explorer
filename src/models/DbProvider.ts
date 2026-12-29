@@ -9,6 +9,7 @@ import {
   RoutineCategories,
   DatabaseStat,
 } from './SqlServerModel';
+import type { ValueSearchListener } from './valueSearch';
 
 // Engine-agnostic data-access contract. Both SqlServerModel and SqliteModel
 // implement this shape (as static methods), so controllers and any shared code
@@ -21,6 +22,21 @@ export interface DbProvider {
   listObjects(connectionString: string, database: string): Promise<ObjectCategories>;
 
   listRoutines(connectionString: string, database: string): Promise<RoutineCategories>;
+
+  searchValues(
+    connectionString: string,
+    databases: string[],
+    term: string,
+    onEvent: ValueSearchListener,
+    signal: AbortSignal
+  ): Promise<void>;
+
+  // Only for engines whose listObjects leaves view row counts out.
+  countViewRows?(
+    connectionString: string,
+    database: string,
+    views: { schemaName: string; name: string }[]
+  ): Promise<number[]>;
 
   searchTables(
     connectionString: string,

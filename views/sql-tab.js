@@ -4,6 +4,32 @@
 // syntax linting, plus a Run button (Ctrl/Cmd+Enter) that executes the query
 // against the active connection string + database and shows the results.
 window.SqlScratchTab = {
+  _drafts: new Map(),
+
+  getDraft(key) {
+    const draft = this._drafts.get(key);
+    return draft && draft.dirty ? draft.text : undefined;
+  },
+
+  draftKeys(prefix) {
+    return [...this._drafts].filter(([key, draft]) => key.startsWith(prefix) && draft.dirty).map(([key]) => key);
+  },
+
+  takeDrafts(prefix) {
+    const drafts = [];
+    for (const [key, draft] of this._drafts) {
+      if (!key.startsWith(prefix)) continue;
+      clearTimeout(draft.timer);
+      if (draft.dirty) drafts.push({ key, text: draft.text, saveId: draft.saveId });
+      this._drafts.delete(key);
+    }
+    return drafts;
+  },
+
+  restoreDrafts(drafts) {
+    drafts.forEach(draft => this._drafts.set(draft.key, { ...draft, dirty: !draft.persisted, timer: null }));
+  },
+
   // [category, icon] in toolbar order.
   _routineDefs: [
     ['Functions', '<svg xmlns="http://www.w3.org/2000/svg" width="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/><path d="M9 17c2 0 2.8-1 2.8-2.8V10c0-2 1-3.3 3.2-3"/><path d="M9 11.2h5.7"/></svg>'],
@@ -215,16 +241,28 @@ window.SqlScratchTab = {
     // Remember the editor contents per context (database, and each table).
     const storageKey = this._storageKey(opts);
     const saveId = opts && opts.table ? 'tableSql' : 'dbSql';
-    let initialDoc = '';
-    try { initialDoc = localStorage.getItem(storageKey) || ''; } catch (e) { /* ignore */ }
+    let draft = this._drafts.get(storageKey);
+    if (!draft) {
+      let text = '';
+      try { text = localStorage.getItem(storageKey) || ''; } catch (e) { console.error('Failed to load SQL draft:', e); }
+      draft = { text, saveId, dirty: false, timer: null };
+      this._drafts.set(storageKey, draft);
+    } else if (!draft.dirty) {
+      draft.text = localStorage.getItem(storageKey) || '';
+    }
+    const initialDoc = draft.text;
     // Persist edits (debounced) so the content survives refreshes and remounts.
-    let saveTimer = null;
     const persistDoc = (text) => {
       updateEmptyState(text);
+      draft.text = text;
+      draft.dirty = true;
+      clearTimeout(draft.timer);
       if (window.saveEnabled && !window.saveEnabled(saveId)) return;
-      clearTimeout(saveTimer);
-      saveTimer = setTimeout(() => {
-        try { localStorage.setItem(storageKey, text); } catch (e) { /* ignore */ }
+      draft.timer = setTimeout(() => {
+        try {
+          localStorage.setItem(storageKey, text);
+          draft.dirty = false;
+        } catch (e) { console.error('Failed to save SQL draft:', e); }
       }, 250);
     };
     // Disable run/export actions while the editor is empty (nothing to run or save).

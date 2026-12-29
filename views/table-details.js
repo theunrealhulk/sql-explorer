@@ -283,7 +283,11 @@ class TableDetails extends HTMLElement {
     if (!input) return;
     let saved = '';
     try {
-      if (window.SqlScratchTab) saved = localStorage.getItem(window.SqlScratchTab._storageKey(opts)) || '';
+      if (window.SqlScratchTab) {
+        const key = window.SqlScratchTab._storageKey(opts);
+        const draft = window.SqlScratchTab.getDraft(key);
+        saved = draft !== undefined ? draft : localStorage.getItem(key) || '';
+      }
     } catch (_) { /* ignore */ }
     input.classList.toggle('has-sql', !!saved.trim());
     if (this._sqlIndicatorBound) return;
@@ -745,7 +749,7 @@ class TableDetails extends HTMLElement {
     let requestId = 0;
     const load = async (key) => {
       const currentRequest = ++requestId;
-      title.textContent = 'Related row - ';
+      title.textContent = key.row ? 'Matching row - ' : 'Related row - ';
       const tableLink = document.createElement('button');
       tableLink.type = 'button';
       tableLink.className = 'link text-primary';
@@ -759,6 +763,7 @@ class TableDetails extends HTMLElement {
         try {
           window.openRelatedTableInTab(connectionString, database, key.schemaName, key.tableName, this.tabId);
           dialog.close();
+          if (this.onNavigate) this.onNavigate();
         } catch (e) {
           content.textContent = 'Unable to open the related table: ' + ((e && e.message) || 'Navigation failed.');
         }
@@ -773,7 +778,7 @@ class TableDetails extends HTMLElement {
       content.textContent = 'Loading row...';
       try {
         const [d, metadata] = await Promise.all([
-          key.kind === 'foreign'
+          key.row ? Promise.resolve({ ok: true, row: key.row }) : key.kind === 'foreign'
             ? this.api('foreign-key-lookup', {
               connectionString, database, schema: sourceSchema, table: sourceTable,
               matches: [{ id: key.id, values: key.values }], includeRow: true,
@@ -813,7 +818,10 @@ class TableDetails extends HTMLElement {
           }
           tr.append(th, td);
           body.appendChild(tr);
-          filterRows.push({ row: tr, required: !nullable.has(column),
+          // The searched column stays visible even when it is optional.
+          const matched = !!key.row && column === key.columnName;
+          if (matched) td.className = 'text-info font-bold';
+          filterRows.push({ row: tr, required: matched || !nullable.has(column),
             text: (column + '\n' + td.textContent).toLowerCase() });
         });
         table.appendChild(body);
@@ -826,8 +834,9 @@ class TableDetails extends HTMLElement {
           noFilterResults.hidden = true;
           content.appendChild(noFilterResults);
         }
-        if (nullable.size) {
-          const showOptionalText = 'Show rest of ' + (nullable.size > 1 ? nullable.size + ' ' : '') + 'optional columns';
+        const optional = nullable.size - (key.row && nullable.has(key.columnName) ? 1 : 0);
+        if (optional) {
+          const showOptionalText = 'Show rest of ' + (optional > 1 ? optional + ' ' : '') + 'optional columns';
           const showButton = document.createElement('button');
           showButton.type = 'button';
           showButton.className = 'link text-primary mt-3';
@@ -882,6 +891,10 @@ class TableDetails extends HTMLElement {
     document.body.appendChild(dialog);
     dialog.addEventListener('close', () => { closed = true; dialog.remove(); });
     dialog.showModal();
+    if (matches.length === 1 && matches[0].row) {
+      load(matches[0]);
+      return;
+    }
     const inferred = matches.filter(key => key.kind !== 'foreign');
     const foreign = matches.filter(key => key.kind === 'foreign');
     Promise.all([
@@ -965,6 +978,7 @@ class TableDetails extends HTMLElement {
         next.dispatchEvent(new Event('change'));
       }
     }
+    if (window.updateCrumbActions) window.updateCrumbActions();
   }
 
   renderData(target, d) {

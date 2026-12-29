@@ -31,6 +31,45 @@ export class DatabaseController {
     }
   }
 
+  static async viewRowCounts(req: Request, res: Response): Promise<void> {
+    const { connectionString, database, views } = req.body;
+    try {
+      const model = getModel(connectionString);
+      if (!model.countViewRows || !Array.isArray(views) || !views.every(view =>
+        view && typeof view.schemaName === 'string' && typeof view.name === 'string')) {
+        throw new Error('Invalid view row-count request.');
+      }
+      const counts = await model.countViewRows(connectionString, database, views);
+      res.json({ ok: true, counts });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: (err as Error).message });
+    }
+  }
+
+  // Streams one JSON event per line so the UI can show progress per database.
+  static async searchValues(req: Request, res: Response): Promise<void> {
+    const { connectionString, databases, term } = req.body;
+    const abort = new AbortController();
+    res.on('close', () => abort.abort());
+    try {
+      if (!Array.isArray(databases) || !databases.length || typeof term !== 'string' ||
+          !term.trim() || term.length > 200) {
+        throw new Error('Enter a search text (up to 200 characters) and select a database.');
+      }
+      const model = getModel(connectionString);
+      const existing = new Set(await model.listDatabases(connectionString));
+      const selected = [...new Set<string>(databases)].filter(name => existing.has(name));
+      if (!selected.length) throw new Error('None of the selected databases exist.');
+      res.set({ 'Content-Type': 'application/x-ndjson', 'Cache-Control': 'no-store' });
+      await model.searchValues(connectionString, selected, term,
+        event => { if (!abort.signal.aborted) res.write(JSON.stringify(event) + '\n'); }, abort.signal);
+      res.end();
+    } catch (err) {
+      if (!res.headersSent) res.status(400).json({ ok: false, error: (err as Error).message });
+      else res.end(JSON.stringify({ type: 'error', error: (err as Error).message }) + '\n');
+    }
+  }
+
   static async routines(req: Request, res: Response): Promise<void> {
     const { connectionString, database } = req.body;
     try {
